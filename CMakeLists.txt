@@ -12,10 +12,17 @@ set(CMAKE_CUDA_ARCHITECTURES 89)
 add_library(edgeinfer STATIC
     src/kernels/rope.cu
     src/kernels/gqa_attention.cu
+    src/kernels/linear.cu
 )
 
 target_include_directories(edgeinfer PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+find_package(CUDAToolkit REQUIRED)
+
+target_link_libraries(edgeinfer
+    PUBLIC CUDA::cublas
 )
 
 add_executable(operator_integration_test
@@ -26,9 +33,22 @@ target_link_libraries(operator_integration_test
     PRIVATE edgeinfer
 )
 
+add_executable(linear_test
+    tests/linear_test.cu
+)
+
+target_link_libraries(linear_test
+    PRIVATE edgeinfer
+)
+
 enable_testing()
 
 add_test(
     NAME OperatorIntegration
     COMMAND operator_integration_test
+)
+
+add_test(
+    NAME LinearCorrectness
+    COMMAND linear_test
 )
