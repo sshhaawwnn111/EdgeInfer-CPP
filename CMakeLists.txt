@@ -13,6 +13,7 @@ add_library(edgeinfer STATIC
     src/kernels/rope.cu
     src/kernels/gqa_attention.cu
     src/kernels/linear.cu
+    src/kernels/transformer_ops.cu
 )
 
 target_include_directories(edgeinfer PUBLIC
@@ -50,6 +51,18 @@ target_link_libraries(attention_layer_test
     PRIVATE edgeinfer
 )
 
+
+add_executable(transformer_ops_test
+    tests/transformer_ops_test.cu
+)
+
+target_link_libraries(transformer_ops_test
+    PRIVATE edgeinfer
+)
+
+
+
+
 enable_testing()
 
 add_test(
@@ -65,4 +78,9 @@ add_test(
 add_test(
     NAME AttentionLayerCorrectness
     COMMAND attention_layer_test
+)
+
+add_test(
+    NAME TransformerOpsCorrectness
+    COMMAND transformer_ops_test
 )
