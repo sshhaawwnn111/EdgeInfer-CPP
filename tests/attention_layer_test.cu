@@ -150,21 +150,32 @@ int main() {
         Vec wk = make_data(K * H, 0.2, 0.02);
         Vec wv = make_data(K * H, 0.3, 0.02);
         Vec wo = make_data(H * H, 0.4, 0.02);
+        Vec bq = make_data(H, 0.7, 0.01);
+        Vec bk = make_data(K, 0.8, 0.01);
+        Vec bv = make_data(K, 0.9, 0.01);
 
         CudaBuffer dwq(wq.size() * sizeof(float));
         CudaBuffer dwk(wk.size() * sizeof(float));
         CudaBuffer dwv(wv.size() * sizeof(float));
         CudaBuffer dwo(wo.size() * sizeof(float));
+        CudaBuffer dbq(bq.size() * sizeof(float));
+        CudaBuffer dbk(bk.size() * sizeof(float));
+        CudaBuffer dbv(bv.size() * sizeof(float));
 
         dwq.copy_from_host(wq.data(), dwq.size_bytes());
         dwk.copy_from_host(wk.data(), dwk.size_bytes());
         dwv.copy_from_host(wv.data(), dwv.size_bytes());
         dwo.copy_from_host(wo.data(), dwo.size_bytes());
+        dbq.copy_from_host(bq.data(), dbq.size_bytes());
+        dbk.copy_from_host(bk.data(), dbk.size_bytes());
+        dbv.copy_from_host(bv.data(), dbv.size_bytes());
 
         edgeinfer::AttentionLayer layer(
             handle.get(),
             dwq.as<float>(), dwk.as<float>(),
-            dwv.as<float>(), dwo.as<float>(), 16);
+            dwv.as<float>(), dwo.as<float>(),
+            dbq.as<float>(), dbk.as<float>(),
+            dbv.as<float>(), 16);
 
         CudaBuffer dx(H * sizeof(float));
         CudaBuffer dy(H * sizeof(float));
@@ -179,6 +190,15 @@ int main() {
             Vec q = cpu_linear(x, wq, H, H);
             Vec k = cpu_linear(x, wk, H, K);
             Vec v = cpu_linear(x, wv, H, K);
+
+            for (int i = 0; i < H; ++i) {
+                q[i] += bq[i];
+            }
+
+            for (int i = 0; i < K; ++i) {
+                k[i] += bk[i];
+                v[i] += bv[i];
+            }
 
             cpu_rope(q, QH, pos);
             cpu_rope(k, KH, pos);

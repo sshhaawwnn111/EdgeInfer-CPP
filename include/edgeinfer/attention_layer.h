@@ -1,6 +1,7 @@
 
 #pragma once
 
+#include "edgeinfer/transformer_ops.h"
 #include "edgeinfer/linear.h"
 #include "edgeinfer/rope.h"
 #include "edgeinfer/attention.h"
@@ -13,7 +14,7 @@
 namespace edgeinfer {
 
 // Qwen2.5-0.5B dimensions.
-// Single-token FP32 attention, no projection bias.
+// Single-token FP32 attention with Q/K/V projection biases.
 class AttentionLayer {
 public:
     static constexpr int HIDDEN = 896;
@@ -28,10 +29,14 @@ public:
         const float* wk,
         const float* wv,
         const float* wo,
+        const float* bq,
+        const float* bk,
+        const float* bv,
         int max_tokens = 16
     )
         : handle_(handle),
           wq_(wq), wk_(wk), wv_(wv), wo_(wo),
+          bq_(bq), bk_(bk), bv_(bv),
           cache_(max_tokens, KV_HEADS, HEAD_DIM),
           q_(HIDDEN * sizeof(float)),
           k_(KV_SIZE * sizeof(float)),
@@ -40,7 +45,7 @@ public:
           rk_(KV_SIZE * sizeof(float)),
           context_(HIDDEN * sizeof(float))
     {
-        if (!handle_ || !wq_ || !wk_ || !wv_ || !wo_) {
+        if (!handle_ || !wq_ || !wk_ || !wv_ || !wo_ || !bq_ || !bk_ || !bv_) {
             throw std::invalid_argument(
                 "Invalid AttentionLayer arguments");
         }
@@ -85,6 +90,17 @@ public:
             handle_, x, wv_, v_.as<float>(),
             1, HIDDEN, KV_SIZE);
 
+        // Qwen2.5 Q/K/V projection bias
+        bias_add_fp32(
+            q_.as<float>(), bq_, HIDDEN);
+
+        bias_add_fp32(
+            k_.as<float>(), bk_, KV_SIZE);
+
+        bias_add_fp32(
+            v_.as<float>(), bv_, KV_SIZE);
+
+
         // 2. Apply RoPE to Q and K
         apply_rope(
             q_.as<float>(), rq_.as<float>(),
@@ -128,12 +144,15 @@ public:
     }
 
 private:
-    // Handle and weights are borrowed, not owned.
+    // Handle, weights, and biases are borrowed, not owned.
     cublasHandle_t handle_;
     const float* wq_;
     const float* wk_;
     const float* wv_;
     const float* wo_;
+    const float* bq_;
+    const float* bk_;
+    const float* bv_;
 
     KVCache cache_;
 
