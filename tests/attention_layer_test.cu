@@ -1,0 +1,236 @@
+
+#include "edgeinfer/attention_layer.h"
+
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <vector>
+
+constexpr int H = 896;
+constexpr int KH = 2;
+constexpr int QH = 14;
+constexpr int D = 64;
+constexpr int K = KH * D;
+constexpr double BASE = 1000000.0;
+
+using Vec = std::vector<float>;
+
+Vec make_data(size_t n, double phase, double scale) {
+    Vec result(n);
+    for (size_t i = 0; i < n; ++i) {
+        result[i] = float(scale *
+            (std::sin(i * 0.017 + phase) +
+             0.3 * std::cos(i * 0.031 - phase)));
+    }
+    return result;
+}
+
+// CPU Linear: X [in], W [out, in]
+Vec cpu_linear(
+    const Vec& x,
+    const Vec& w,
+    int in,
+    int out
+) {
+    Vec y(out, 0.0f);
+
+    for (int o = 0; o < out; ++o) {
+        double sum = 0.0;
+        for (int i = 0; i < in; ++i) {
+            sum += double(x[i]) * w[o * in + i];
+        }
+        y[o] = float(sum);
+    }
+    return y;
+}
+
+void cpu_rope(Vec& x, int heads, int position) {
+    for (int h = 0; h < heads; ++h) {
+        for (int j = 0; j < D / 2; ++j) {
+            double angle = position *
+                std::pow(BASE, -2.0 * j / D);
+
+            int a = h * D + j;
+            int b = a + D / 2;
+
+            double x0 = x[a];
+            double x1 = x[b];
+            double c = std::cos(angle);
+            double s = std::sin(angle);
+
+            x[a] = float(x0 * c - x1 * s);
+            x[b] = float(x1 * c + x0 * s);
+        }
+    }
+}
+
+Vec cpu_gqa(
+    const Vec& q,
+    const Vec& cache_k,
+    const Vec& cache_v,
+    int length
+) {
+    Vec result(H, 0.0f);
+
+    for (int h = 0; h < QH; ++h) {
+        int kvh = h / (QH / KH);
+        Vec scores(length);
+        double maximum = -INFINITY;
+
+        for (int t = 0; t < length; ++t) {
+            double dot = 0.0;
+            int offset = (t * KH + kvh) * D;
+
+            for (int d = 0; d < D; ++d) {
+                dot += double(q[h * D + d]) *
+                       cache_k[offset + d];
+            }
+
+            scores[t] = float(dot / std::sqrt(double(D)));
+            maximum = std::max(maximum,
+                               double(scores[t]));
+        }
+
+        double denominator = 0.0;
+        for (auto& s : scores) {
+            s = float(std::exp(double(s) - maximum));
+            denominator += s;
+        }
+
+        for (int d = 0; d < D; ++d) {
+            double value = 0.0;
+
+            for (int t = 0; t < length; ++t) {
+                int offset = (t * KH + kvh) * D;
+                value += (scores[t] / denominator) *
+                         cache_v[offset + d];
+            }
+
+            result[h * D + d] = float(value);
+        }
+    }
+
+    return result;
+}
+
+bool compare(const Vec& expected, const Vec& actual) {
+    if (expected.size() != actual.size()) return false;
+
+    double max_error = 0.0;
+    int failures = 0;
+
+    for (size_t i = 0; i < expected.size(); ++i) {
+        double error = std::abs(
+            double(expected[i]) - actual[i]);
+
+        max_error = std::max(max_error, error);
+
+        double tolerance =
+            1e-4 + 1e-4 * std::abs(double(expected[i]));
+
+        if (!std::isfinite(actual[i]) ||
+            error > tolerance) {
+            ++failures;
+        }
+    }
+
+    std::cout << " max_error=" << max_error
+              << " failures=" << failures;
+
+    return failures == 0;
+}
+
+int main() {
+    try {
+        edgeinfer::CublasHandle handle;
+
+        // Test weights. Not real Qwen weights.
+        Vec wq = make_data(H * H, 0.1, 0.02);
+        Vec wk = make_data(K * H, 0.2, 0.02);
+        Vec wv = make_data(K * H, 0.3, 0.02);
+        Vec wo = make_data(H * H, 0.4, 0.02);
+
+        CudaBuffer dwq(wq.size() * sizeof(float));
+        CudaBuffer dwk(wk.size() * sizeof(float));
+        CudaBuffer dwv(wv.size() * sizeof(float));
+        CudaBuffer dwo(wo.size() * sizeof(float));
+
+        dwq.copy_from_host(wq.data(), dwq.size_bytes());
+        dwk.copy_from_host(wk.data(), dwk.size_bytes());
+        dwv.copy_from_host(wv.data(), dwv.size_bytes());
+        dwo.copy_from_host(wo.data(), dwo.size_bytes());
+
+        edgeinfer::AttentionLayer layer(
+            handle.get(),
+            dwq.as<float>(), dwk.as<float>(),
+            dwv.as<float>(), dwo.as<float>(), 16);
+
+        CudaBuffer dx(H * sizeof(float));
+        CudaBuffer dy(H * sizeof(float));
+
+        Vec cpu_cache_k, cpu_cache_v;
+        bool all_pass = true;
+
+        for (int pos = 0; pos < 5; ++pos) {
+            Vec x = make_data(H, 0.5 + pos, 0.3);
+
+            // Independent CPU reference
+            Vec q = cpu_linear(x, wq, H, H);
+            Vec k = cpu_linear(x, wk, H, K);
+            Vec v = cpu_linear(x, wv, H, K);
+
+            cpu_rope(q, QH, pos);
+            cpu_rope(k, KH, pos);
+
+            cpu_cache_k.insert(
+                cpu_cache_k.end(), k.begin(), k.end());
+            cpu_cache_v.insert(
+                cpu_cache_v.end(), v.begin(), v.end());
+
+            Vec context = cpu_gqa(
+                q, cpu_cache_k, cpu_cache_v, pos + 1);
+
+            Vec expected = cpu_linear(
+                context, wo, H, H);
+
+            // GPU full attention layer
+            dx.copy_from_host(x.data(), H * sizeof(float));
+            layer.forward(dx.as<float>(), dy.as<float>());
+
+            Vec actual(H);
+            dy.copy_to_host(
+                actual.data(), H * sizeof(float));
+
+            bool passed = compare(expected, actual);
+            passed = passed &&
+                layer.cache_length() == pos + 1;
+
+            all_pass = all_pass && passed;
+
+            std::cout << "Position " << pos
+                      << (passed ? " PASS" : " FAIL")
+                      << "\n";
+        }
+
+        // Verify cache reset
+        layer.reset();
+
+        bool reset_ok = (layer.cache_length() == 0);
+        all_pass = all_pass && reset_ok;
+
+        std::cout << "Cache reset: "
+                  << (reset_ok ? "PASS" : "FAIL")
+                  << "\n";
+
+        std::cout << "\nFinal result: "
+                  << (all_pass ? "ALL PASS" : "FAIL")
+                  << "\n";
+
+        return all_pass ? 0 : 1;
+
+    } catch (const std::exception& e) {
+        std::cerr << "Error: " << e.what() << "\n";
+        return 1;
+    }
+}

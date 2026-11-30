@@ -41,6 +41,15 @@ target_link_libraries(linear_test
     PRIVATE edgeinfer
 )
 
+# Full single-token attention layer test
+add_executable(attention_layer_test
+    tests/attention_layer_test.cu
+)
+
+target_link_libraries(attention_layer_test
+    PRIVATE edgeinfer
+)
+
 enable_testing()
 
 add_test(
@@ -51,4 +60,9 @@ add_test(
 add_test(
     NAME LinearCorrectness
     COMMAND linear_test
+)
+
+add_test(
+    NAME AttentionLayerCorrectness
+    COMMAND attention_layer_test
 )
