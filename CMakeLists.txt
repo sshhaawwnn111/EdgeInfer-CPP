@@ -68,6 +68,14 @@ target_link_libraries(decoder_layer_test
     PRIVATE edgeinfer
 )
 
+add_executable(real_weights_test
+    tests/real_weights_test.cu
+)
+
+target_link_libraries(real_weights_test
+    PRIVATE edgeinfer
+)
+
 
 enable_testing()
 
@@ -94,4 +102,10 @@ add_test(
 add_test(
     NAME DecoderLayerCorrectness
     COMMAND decoder_layer_test
+)
+
+add_test(
+    NAME RealWeightsRoundTrip
+    COMMAND real_weights_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/layer0_data"
 )
