@@ -7,12 +7,21 @@ build/
 *.log
 
 
-attention_pipeline
-benchmark_rmsnorm
-benchmark_rmsnorm_graph
-gqa_attention
-kv_cache
-kv_cache_runtime_test
-rmsnorm
-rope
-vector_add
+# 2. Python 虛擬環境與快取
+.venv/
+__pycache__/
+*.py[cod]
+
+# 3. 模型權重與匯出的二進位測試張量
+models/
+layer0_data/
+*.safetensors
+*.bin
+*.pt
+*.pth
+
+# 4. 編輯器與系統暫存檔
+.vscode/
+.idea/
+*.swp
+.DS_Store

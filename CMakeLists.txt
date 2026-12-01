@@ -60,7 +60,13 @@ target_link_libraries(transformer_ops_test
     PRIVATE edgeinfer
 )
 
+add_executable(decoder_layer_test
+    tests/decoder_layer_test.cu
+)
 
+target_link_libraries(decoder_layer_test
+    PRIVATE edgeinfer
+)
 
 
 enable_testing()
@@ -83,4 +89,9 @@ add_test(
 add_test(
     NAME TransformerOpsCorrectness
     COMMAND transformer_ops_test
+)
+
+add_test(
+    NAME DecoderLayerCorrectness
+    COMMAND decoder_layer_test
 )
