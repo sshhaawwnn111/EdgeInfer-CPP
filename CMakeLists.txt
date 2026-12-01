@@ -76,6 +76,13 @@ target_link_libraries(real_weights_test
     PRIVATE edgeinfer
 )
 
+add_executable(qwen_layer0_compare_test
+    tests/qwen_layer0_compare_test.cu
+)
+
+target_link_libraries(qwen_layer0_compare_test
+    PRIVATE edgeinfer
+)
 
 enable_testing()
 
@@ -107,5 +114,11 @@ add_test(
 add_test(
     NAME RealWeightsRoundTrip
     COMMAND real_weights_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/layer0_data"
+)
+
+add_test(
+    NAME QwenLayer0Comparison
+    COMMAND qwen_layer0_compare_test
         "${CMAKE_CURRENT_SOURCE_DIR}/layer0_data"
 )
