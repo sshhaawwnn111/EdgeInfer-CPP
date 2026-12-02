@@ -108,6 +108,21 @@ Initial benchmark (CUDA Events; repeated ordinary launches):
 - **Architecture decision:** Validate real Qwen Layer 0 weights and actual token embeddings with independent PyTorch FP32 math before attempting all 24 layers; report max abs, RMSE, worst index, failure count and nonfinite count.
 - **Lesson:** A custom PyTorch reference can share the same conceptual mistake as custom C++/CUDA. **Native Hugging Face `forward()` cross-validation is planned, not yet evidenced as PASS.**
 
+### M12 — Real-weight Decoder 2 Layer stack vs official HF inference reference (2026-12-02)
+- **Core evidence:**
+- **Architecture decision:**
+- **Lesson:** 
+
+### M13 — General Decoder Layers (2026-12-02)
+- **Core evidence:**Build general decode layer stack, from 1 to 24 layers.
+- **Architecture decision:**Use alternating buffers to store layer's intermediate result to save space.
+- **Lesson:** 
+Context Limit： 現有 GQA 仍只支援最多 16 Tokens。
+記憶體： 各層權重一次駐留 GPU，尚未進行顯存使用量與 Peak Memory Profiling。
+錯誤恢復： 如果 Forward 中途 CUDA 執行失敗，部分層的 KV Cache 可能已增加長度；目前不能直接安全重試，應先 Reset。
+Stream 管理： 仍使用預設 Stream，且每層 Forward 都有同步開銷。
+測試強度： 目前主要驗證五個位置與 Reset，仍須加入更長序列、邊界值及不同輸入資料的測試。
+
 ## Current status (2026-12-01)
 
 **Verified:** FP32, single-token, single-layer Qwen-style Decoder calculation with real Layer 0 weights agrees with a separately written PyTorch reference over five sequential positions under the current tolerance. Core operator/library/runtime tests passed.
