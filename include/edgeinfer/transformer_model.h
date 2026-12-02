@@ -23,7 +23,8 @@ public:
     static constexpr int M = 4864;
 
     // One directory per decoder layer, in execution order.
-    // Example: { "layer0_data", "layer1_data" }
+    // Example: { "data/qwen2.5-0.5b/layer0",
+    //            "data/qwen2.5-0.5b/layer1" }
     explicit TransformerModel(
         const std::vector<fs::path>& directories,
         int max_tokens = 16

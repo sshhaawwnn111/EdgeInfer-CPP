@@ -93,7 +93,7 @@ int main(int argc, char** argv) {
         if (argc != 2) {
             std::cerr
                 << "Usage: real_weights_test "
-                << "<layer0_data_directory>\n";
+                << "<layer0_dir>\n";
             return 1;
         }
 

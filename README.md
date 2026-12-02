@@ -189,7 +189,10 @@ EdgeInfer-CPP/
 │   └── verify_hf_layer0.py     # prepared, native HF validation not yet reported
 ├── benchmarks/               # earlier RMSNorm benchmarks
 ├── models/                   # downloaded models; not committed
-├── layer0_data/              # exported tensors and references; not committed
+├── data/
+│   └── qwen2.5-0.5b/
+│       ├── layer0/            # exported tensors and references; not committed
+│       └── layer1/            # exported tensors and references; not committed
 ├── DEVLOG.md
 └── README.md
 ```
@@ -233,12 +236,12 @@ python -m pip install torch numpy safetensors huggingface_hub
 python scripts/export_layer0.py
 python scripts/generate_layer0_reference.py
 
-./build/real_weights_test layer0_data
-./build/qwen_layer0_compare_test layer0_data
+./build/real_weights_test data/qwen2.5-0.5b/layer0
+./build/qwen_layer0_compare_test data/qwen2.5-0.5b/layer0
 ctest --test-dir build --output-on-failure
 ```
 
-**重要：** CTest 中的真實權重測試依賴 `layer0_data/` 存在；如果尚未下載／匯出模型資料，這些測試不會像一般純程式測試一樣開箱即過。這些 `.bin` 為本地測試產物，不包含在 Repository。
+**重要：** CTest 中的真實權重測試依賴 `data/qwen2.5-0.5b/layer0/` 存在；如果尚未下載／匯出模型資料，這些測試不會像一般純程式測試一樣開箱即過。這些 `.bin` 為本地測試產物，不包含在 Repository。
 
 ### Native Hugging Face cross-check (pending)
 

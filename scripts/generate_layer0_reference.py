@@ -6,7 +6,7 @@ import torch
 import torch.nn.functional as F
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "layer0_data"
+DATA = ROOT / "data/qwen2.5-0.5b/layer0"
 OUT = DATA / "reference"
 OUT.mkdir(parents=True, exist_ok=True)
 

@@ -130,27 +130,27 @@ add_test(
 add_test(
     NAME RealWeightsRoundTrip
     COMMAND real_weights_test
-        "${CMAKE_CURRENT_SOURCE_DIR}/layer0_data"
+        "${CMAKE_CURRENT_SOURCE_DIR}/data/qwen2.5-0.5b/layer0"
 )
 
 add_test(
     NAME QwenLayer0Comparison
     COMMAND qwen_layer0_compare_test
-        "${CMAKE_CURRENT_SOURCE_DIR}/layer0_data"
+        "${CMAKE_CURRENT_SOURCE_DIR}/data/qwen2.5-0.5b/layer0"
 )
 
 add_test(
     NAME QwenTwoLayerComparison
     COMMAND two_layer_test
-        "${CMAKE_CURRENT_SOURCE_DIR}/layer0_data"
-        "${CMAKE_CURRENT_SOURCE_DIR}/layer1_data"
-        "${CMAKE_CURRENT_SOURCE_DIR}/layer1_data/reference_official"
+        "${CMAKE_CURRENT_SOURCE_DIR}/data/qwen2.5-0.5b/layer0"
+        "${CMAKE_CURRENT_SOURCE_DIR}/data/qwen2.5-0.5b/layer1"
+        "${CMAKE_CURRENT_SOURCE_DIR}/data/qwen2.5-0.5b/layer1/reference_official"
 )
 
 add_test(
     NAME TransformerModelRegression
     COMMAND transformer_model_test
-        "${CMAKE_CURRENT_SOURCE_DIR}/layer0_data"
-        "${CMAKE_CURRENT_SOURCE_DIR}/layer1_data"
-        "${CMAKE_CURRENT_SOURCE_DIR}/layer1_data/reference_official"
+        "${CMAKE_CURRENT_SOURCE_DIR}/data/qwen2.5-0.5b/layer0"
+        "${CMAKE_CURRENT_SOURCE_DIR}/data/qwen2.5-0.5b/layer1"
+        "${CMAKE_CURRENT_SOURCE_DIR}/data/qwen2.5-0.5b/layer1/reference_official"
 )

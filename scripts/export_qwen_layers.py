@@ -30,7 +30,9 @@ SPECS = {
 
 
 def export_layer(source, layer_id, overwrite=False):
-    destination = ROOT / f"layer{layer_id}_data"
+    destination = (
+        ROOT / "data" / "qwen2.5-0.5b" / f"layer{layer_id}"
+    )
     destination.mkdir(parents=True, exist_ok=True)
 
     manifest_path = destination / "manifest.json"

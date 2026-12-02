@@ -6,7 +6,7 @@ from safetensors import safe_open
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = ROOT / "models/qwen2.5-0.5b/model.safetensors"
-OUT = ROOT / "layer1_data"
+OUT = ROOT / "data/qwen2.5-0.5b/layer1"
 OUT.mkdir(parents=True, exist_ok=True)
 
 prefix = "model.layers.1."

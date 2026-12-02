@@ -102,8 +102,8 @@ int main(int argc, char** argv) {
         if (argc != 4) {
             std::cerr
                 << "Usage: transformer_model_test "
-                << "<layer0_data> "
-                << "<layer1_data> "
+                << "<layer0_dir> "
+                << "<layer1_dir> "
                 << "<reference_dir>\n";
             return 1;
         }

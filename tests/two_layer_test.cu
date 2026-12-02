@@ -250,8 +250,8 @@ int main(int argc, char** argv) {
         if (argc != 4) {
             std::cerr
                 << "Usage: two_layer_test "
-                << "<layer0_data> "
-                << "<layer1_data> "
+                << "<layer0_dir> "
+                << "<layer1_dir> "
                 << "<official_reference>\n";
             return 1;
         }

@@ -8,7 +8,7 @@ import transformers
 from transformers import AutoModelForCausalLM
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "layer0_data"
+DATA = ROOT / "data/qwen2.5-0.5b/layer0"
 MODEL = ROOT / "models/qwen2.5-0.5b"
 OUT = DATA / "reference_official"
 OUT.mkdir(parents=True, exist_ok=True)

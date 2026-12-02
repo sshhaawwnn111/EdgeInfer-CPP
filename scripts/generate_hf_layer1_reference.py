@@ -7,9 +7,9 @@ import transformers
 from transformers import AutoModelForCausalLM
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "layer0_data"
+DATA = ROOT / "data/qwen2.5-0.5b/layer0"
 MODEL_DIR = ROOT / "models/qwen2.5-0.5b"
-OUT = ROOT / "layer1_data/reference_official"
+OUT = ROOT / "data/qwen2.5-0.5b/layer1/reference_official"
 OUT.mkdir(parents=True, exist_ok=True)
 
 torch.set_num_threads(1)
