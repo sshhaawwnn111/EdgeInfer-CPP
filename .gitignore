@@ -15,6 +15,7 @@ __pycache__/
 # 3. 模型權重與匯出的二進位測試張量
 models/
 layer0_data/
+layer1_data/
 *.safetensors
 *.bin
 *.pt

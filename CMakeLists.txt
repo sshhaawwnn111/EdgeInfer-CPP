@@ -84,6 +84,14 @@ target_link_libraries(qwen_layer0_compare_test
     PRIVATE edgeinfer
 )
 
+add_executable(two_layer_test
+    tests/two_layer_test.cu
+)
+
+target_link_libraries(two_layer_test
+    PRIVATE edgeinfer
+)
+
 enable_testing()
 
 add_test(
@@ -121,4 +129,12 @@ add_test(
     NAME QwenLayer0Comparison
     COMMAND qwen_layer0_compare_test
         "${CMAKE_CURRENT_SOURCE_DIR}/layer0_data"
+)
+
+add_test(
+    NAME QwenTwoLayerComparison
+    COMMAND two_layer_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/layer0_data"
+        "${CMAKE_CURRENT_SOURCE_DIR}/layer1_data"
+        "${CMAKE_CURRENT_SOURCE_DIR}/layer1_data/reference_official"
 )
