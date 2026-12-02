@@ -65,7 +65,7 @@ std::vector<float> read_bin(
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 2) {
+        if (argc != 2 && argc != 3) {
             std::cerr
                 << "Usage: qwen_layer0_compare_test "
                 << "<layer0_data>\n";
@@ -73,6 +73,8 @@ int main(int argc, char** argv) {
         }
 
         fs::path data_dir(argv[1]);
+        fs::path reference_dir =
+            data_dir / (argc == 3 ? argv[2] : "reference");
 
         edgeinfer::CublasHandle handle;
 
@@ -126,7 +128,7 @@ int main(int argc, char** argv) {
             );
 
             auto expected = read_bin(
-                data_dir / "reference" /
+                reference_dir /
                     ("output_" + std::to_string(pos) + ".bin"),
                 H
             );
