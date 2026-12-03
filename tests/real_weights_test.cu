@@ -1,6 +1,6 @@
 
-#include "edgeinfer/cuda_buffer.h"
-#include "edgeinfer/cuda_check.h"
+#include "edgeinfer/core/cuda_buffer.h"
+#include "edgeinfer/core/cuda_check.h"
 
 #include <array>
 #include <cstdint>

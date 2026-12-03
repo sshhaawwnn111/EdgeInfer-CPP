@@ -1,7 +1,7 @@
 
 #pragma once
 
-#include "edgeinfer/cuda_buffer.h"
+#include "edgeinfer/core/cuda_buffer.h"
 #include <cstddef>
 #include <limits>
 #include <stdexcept>

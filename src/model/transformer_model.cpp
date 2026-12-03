@@ -1,6 +1,6 @@
 #include "edgeinfer/model/transformer_model.h"
 
-#include "edgeinfer/cuda_check.h"
+#include "edgeinfer/core/cuda_check.h"
 #include "edgeinfer/model/decoder_layer.h"
 #include "edgeinfer/runtime/model_weights.h"
 

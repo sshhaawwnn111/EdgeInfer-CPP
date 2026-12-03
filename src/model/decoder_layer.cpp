@@ -1,6 +1,6 @@
 #include "edgeinfer/model/decoder_layer.h"
 
-#include "edgeinfer/cuda_check.h"
+#include "edgeinfer/core/cuda_check.h"
 #include "edgeinfer/transformer_ops.h"
 
 #include <stdexcept>

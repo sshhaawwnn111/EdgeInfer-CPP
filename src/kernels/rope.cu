@@ -1,6 +1,6 @@
 
 #include "edgeinfer/rope.h"
-#include "edgeinfer/cuda_check.h"
+#include "edgeinfer/core/cuda_check.h"
 
 #include <cmath>
 #include <stdexcept>

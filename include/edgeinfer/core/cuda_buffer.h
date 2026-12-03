@@ -1,7 +1,7 @@
 
 #pragma once
 
-#include "edgeinfer/cuda_check.h"
+#include "edgeinfer/core/cuda_check.h"
 #include <cstddef>
 #include <utility>
 

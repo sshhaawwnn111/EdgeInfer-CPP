@@ -2,7 +2,7 @@
 #pragma once
 
 #include "edgeinfer/attention_layer.h"
-#include "edgeinfer/cuda_buffer.h"
+#include "edgeinfer/core/cuda_buffer.h"
 #include "edgeinfer/linear.h"
 
 namespace edgeinfer {

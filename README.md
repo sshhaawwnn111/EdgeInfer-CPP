@@ -169,8 +169,9 @@ CUDA Graph 路徑測得較低時間，不應被解讀為 **RMSNorm Kernel 本體
 EdgeInfer-CPP/
 ├── CMakeLists.txt
 ├── include/edgeinfer/
-│   ├── cuda_buffer.h
-│   ├── cuda_check.h
+│   ├── core/
+│   │   ├── cuda_buffer.h
+│   │   └── cuda_check.h
 │   ├── kv_cache.h
 │   ├── linear.h
 │   ├── rope.h

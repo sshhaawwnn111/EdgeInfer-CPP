@@ -1,9 +1,9 @@
 
-#include "edgeinfer/cuda_buffer.h"
+#include "edgeinfer/core/cuda_buffer.h"
 #include "edgeinfer/kv_cache.h"
 #include "edgeinfer/rope.h"
 #include "edgeinfer/attention.h"
-#include "edgeinfer/cuda_check.h"
+#include "edgeinfer/core/cuda_check.h"
 
 #include <algorithm>
 #include <cmath>
