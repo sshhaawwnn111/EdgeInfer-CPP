@@ -1,5 +1,5 @@
 
-#include "edgeinfer/rope.h"
+#include "edgeinfer/kernels/rope.h"
 #include "edgeinfer/core/cuda_check.h"
 
 #include <cmath>

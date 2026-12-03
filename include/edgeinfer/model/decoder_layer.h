@@ -3,7 +3,7 @@
 
 #include "edgeinfer/attention_layer.h"
 #include "edgeinfer/core/cuda_buffer.h"
-#include "edgeinfer/linear.h"
+#include "edgeinfer/kernels/linear.h"
 
 namespace edgeinfer {
 

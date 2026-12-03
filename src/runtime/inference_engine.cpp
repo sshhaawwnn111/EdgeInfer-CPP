@@ -3,8 +3,8 @@
 
 #include "edgeinfer/io/tensor_loader.h"
 #include "edgeinfer/model/transformer_model.h"
-#include "edgeinfer/transformer_ops.h"
-#include "edgeinfer/linear.h"
+#include "edgeinfer/kernels/transformer_ops.h"
+#include "edgeinfer/kernels/linear.h"
 #include "edgeinfer/core/cuda_check.h"
 
 #include <algorithm>

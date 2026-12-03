@@ -1,5 +1,5 @@
 
-#include "edgeinfer/attention.h"
+#include "edgeinfer/kernels/attention.h"
 #include "edgeinfer/core/cuda_check.h"
 
 #include <cmath>

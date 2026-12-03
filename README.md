@@ -172,12 +172,13 @@ EdgeInfer-CPP/
 │   ├── core/
 │   │   ├── cuda_buffer.h
 │   │   └── cuda_check.h
+│   ├── kernels/
+│   │   ├── linear.h
+│   │   ├── attention.h
+│   │   ├── rope.h
+│   │   └── transformer_ops.h
 │   ├── kv_cache.h
-│   ├── linear.h
-│   ├── rope.h
-│   ├── attention.h
 │   ├── attention_layer.h
-│   ├── transformer_ops.h
 │   └── model/
 │       ├── decoder_layer.h
 │       └── transformer_model.h

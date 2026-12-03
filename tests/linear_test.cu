@@ -1,5 +1,5 @@
 
-#include "edgeinfer/linear.h"
+#include "edgeinfer/kernels/linear.h"
 #include "edgeinfer/core/cuda_buffer.h"
 #include "edgeinfer/core/cuda_check.h"
 

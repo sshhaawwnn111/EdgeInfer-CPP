@@ -1,10 +1,10 @@
 
 #pragma once
 
-#include "edgeinfer/transformer_ops.h"
-#include "edgeinfer/linear.h"
-#include "edgeinfer/rope.h"
-#include "edgeinfer/attention.h"
+#include "edgeinfer/kernels/transformer_ops.h"
+#include "edgeinfer/kernels/linear.h"
+#include "edgeinfer/kernels/rope.h"
+#include "edgeinfer/kernels/attention.h"
 #include "edgeinfer/kv_cache.h"
 #include "edgeinfer/core/cuda_buffer.h"
 #include "edgeinfer/core/cuda_check.h"
