@@ -1,5 +1,5 @@
 
-#include "edgeinfer/decoder_layer.h"
+#include "edgeinfer/model/decoder_layer.h"
 
 #include <algorithm>
 #include <array>

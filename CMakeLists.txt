@@ -14,7 +14,10 @@ add_library(edgeinfer STATIC
     src/kernels/gqa_attention.cu
     src/kernels/linear.cu
     src/kernels/transformer_ops.cu
-    
+
+    src/model/decoder_layer.cpp
+    src/model/transformer_model.cpp
+
     src/io/tensor_loader.cpp
     src/runtime/model_weights.cpp
     src/runtime/inference_engine.cpp
@@ -125,6 +128,14 @@ add_executable(qwen_generate_test
 )
 
 target_link_libraries(qwen_generate_test
+    PRIVATE edgeinfer
+)
+
+add_executable(edgeinfer_generate
+    apps/edgeinfer_generate.cpp
+)
+
+target_link_libraries(edgeinfer_generate
     PRIVATE edgeinfer
 )
 

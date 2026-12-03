@@ -2,7 +2,7 @@
 #include "edgeinfer/runtime/inference_engine.h"
 
 #include "edgeinfer/io/tensor_loader.h"
-#include "edgeinfer/transformer_model.h"
+#include "edgeinfer/model/transformer_model.h"
 #include "edgeinfer/transformer_ops.h"
 #include "edgeinfer/linear.h"
 #include "edgeinfer/cuda_check.h"

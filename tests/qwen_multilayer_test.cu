@@ -1,5 +1,5 @@
 
-#include "edgeinfer/transformer_model.h"
+#include "edgeinfer/model/transformer_model.h"
 #include "edgeinfer/cuda_check.h"
 
 #include <algorithm>

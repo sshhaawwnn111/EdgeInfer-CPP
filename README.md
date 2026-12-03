@@ -177,12 +177,17 @@ EdgeInfer-CPP/
 │   ├── attention.h
 │   ├── attention_layer.h
 │   ├── transformer_ops.h
-│   └── decoder_layer.h
+│   └── model/
+│       ├── decoder_layer.h
+│       └── transformer_model.h
 ├── src/kernels/
 │   ├── rope.cu
 │   ├── gqa_attention.cu
 │   ├── linear.cu
 │   └── transformer_ops.cu
+├── src/model/
+│   ├── decoder_layer.cpp
+│   └── transformer_model.cpp
 ├── tests/
 │   ├── operator_integration_test.cu
 │   ├── linear_test.cu
