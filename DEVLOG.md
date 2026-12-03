@@ -162,55 +162,29 @@ Stream 管理： 仍使用預設 Stream，且每層 Forward 都有同步開銷�
 ---
 *This log records observed evidence separately from proposed next steps so future README and résumé claims remain reproducible.*
 
+主要程式與工具目錄（略去個別測試、腳本和本機產物）：
+
+```text
 EdgeInfer-CPP/
 ├── CMakeLists.txt
-├── cmake/
-│   └── Tests.cmake
-│
 ├── include/edgeinfer/
 │   ├── core/
-│   │   ├── cuda_buffer.h
-│   │   └── cuda_check.h
 │   ├── io/
-│   │   └── tensor_loader.h
 │   ├── kernels/
-│   │   ├── linear.h
-│   │   ├── attention.h
-│   │   ├── rope.h
-│   │   └── transformer_ops.h
-│   ├── runtime/
-│   │   ├── kv_cache.h
-│   │   ├── model_weights.h
-│   │   └── inference_engine.h
-│   └── model/
-│       ├── decoder_layer.h
-│       └── transformer_model.h
-│
+│   ├── model/
+│   └── runtime/
 ├── src/
 │   ├── io/
-│   │   └── tensor_loader.cpp
 │   ├── kernels/
-│   │   ├── linear.cu
-│   │   ├── rope.cu
-│   │   ├── gqa_attention.cu
-│   │   └── transformer_ops.cu
-│   ├── runtime/
-│   │   ├── model_weights.cpp
-│   │   └── inference_engine.cpp
-│   └── model/
-│       ├── decoder_layer.cpp
-│       └── transformer_model.cpp
-│
+│   ├── model/
+│   └── runtime/
 ├── apps/
-│   └── edgeinfer_generate.cpp
-│
 ├── tests/
-│   ├── unit/
-│   ├── integration/
-│   └── regression/
-│
 ├── scripts/
-│   ├── export_qwen_layers.py
-│   └── generate_hf_reference.py
-│
-└── benchmarks/
+├── experiments/
+├── benchmarks/
+├── data/       # local exported tensors and references
+├── models/     # downloaded model files
+├── DEVLOG.md
+└── README.md
+```

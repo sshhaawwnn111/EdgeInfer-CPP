@@ -163,56 +163,35 @@ CUDA Graph 路徑測得較低時間，不應被解讀為 **RMSNorm Kernel 本體
 
 ## Repository structure / 專案結構
 
-下列為開發過程中已建立或使用的主要路徑（非完整 `tree` 輸出）：
+以下列出目前專案的主要程式碼與工具目錄；本機模型權重、匯出資料及建置產物不完整列出。
 
 ```text
 EdgeInfer-CPP/
 ├── CMakeLists.txt
 ├── include/edgeinfer/
-│   ├── core/
-│   │   ├── cuda_buffer.h
-│   │   └── cuda_check.h
+│   ├── core/       # CUDA memory and error utilities
+│   ├── io/         # Tensor loading
+│   ├── kernels/    # GPU operator interfaces
+│   ├── model/      # Attention and Transformer layers
+│   └── runtime/    # KV cache, weights, inference engine
+├── src/
+│   ├── io/
 │   ├── kernels/
-│   │   ├── linear.h
-│   │   ├── attention.h
-│   │   ├── rope.h
-│   │   └── transformer_ops.h
-│   ├── kv_cache.h
-│   ├── attention_layer.h
-│   └── model/
-│       ├── decoder_layer.h
-│       └── transformer_model.h
-├── src/kernels/
-│   ├── rope.cu
-│   ├── gqa_attention.cu
-│   ├── linear.cu
-│   └── transformer_ops.cu
-├── src/model/
-│   ├── decoder_layer.cpp
-│   └── transformer_model.cpp
-├── tests/
-│   ├── operator_integration_test.cu
-│   ├── linear_test.cu
-│   ├── attention_layer_test.cu
-│   ├── transformer_ops_test.cu
-│   ├── decoder_layer_test.cu
-│   ├── real_weights_test.cu
-│   └── qwen_layer0_compare_test.cu
-├── scripts/
-│   ├── export_layer0.py
-│   ├── generate_layer0_reference.py
-│   └── verify_hf_layer0.py
-├── benchmarks/               # earlier RMSNorm benchmarks
-├── models/                   # downloaded models; not committed
-├── data/
-│   └── qwen2.5-0.5b/
-│       ├── layer0/            # exported tensors and references; not committed
-│       └── layer1/            # exported tensors and references; not committed
+│   ├── model/
+│   └── runtime/
+├── apps/
+│   └── edgeinfer_generate.cpp
+├── tests/          # Correctness and regression tests
+├── scripts/        # Model export and reference generation
+├── experiments/    # Standalone kernel experiments
+├── benchmarks/
+├── data/           # Local exported tensors; not committed
+├── models/         # Downloaded model files; not committed
 ├── DEVLOG.md
 └── README.md
 ```
 
-部分較早的實驗檔案可能位於其他路徑；如要發布精確檔案清單，請以目前實際的 `tree` / Git Repository 為準。
+`build/` 與 Python 虛擬環境是本機產物，不列入專案程式碼結構。
 
 ## Build & test / 建置與測試
 

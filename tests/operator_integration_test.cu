@@ -1,6 +1,6 @@
 
 #include "edgeinfer/core/cuda_buffer.h"
-#include "edgeinfer/kv_cache.h"
+#include "edgeinfer/runtime/kv_cache.h"
 #include "edgeinfer/kernels/rope.h"
 #include "edgeinfer/kernels/attention.h"
 #include "edgeinfer/core/cuda_check.h"

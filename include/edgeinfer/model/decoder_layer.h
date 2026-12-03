@@ -1,7 +1,7 @@
 
 #pragma once
 
-#include "edgeinfer/attention_layer.h"
+#include "edgeinfer/model/attention_layer.h"
 #include "edgeinfer/core/cuda_buffer.h"
 #include "edgeinfer/kernels/linear.h"
 
