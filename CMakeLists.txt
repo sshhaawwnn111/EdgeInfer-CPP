@@ -100,6 +100,22 @@ target_link_libraries(transformer_model_test
     PRIVATE edgeinfer
 )
 
+add_executable(qwen_multilayer_test
+    tests/qwen_multilayer_test.cu
+)
+
+target_link_libraries(qwen_multilayer_test
+    PRIVATE edgeinfer
+)
+
+add_executable(qwen_logits_test
+    tests/qwen_logits_test.cu
+)
+
+target_link_libraries(qwen_logits_test
+    PRIVATE edgeinfer
+)
+
 enable_testing()
 
 add_test(
@@ -153,4 +169,21 @@ add_test(
         "${CMAKE_CURRENT_SOURCE_DIR}/data/qwen2.5-0.5b/layer0"
         "${CMAKE_CURRENT_SOURCE_DIR}/data/qwen2.5-0.5b/layer1"
         "${CMAKE_CURRENT_SOURCE_DIR}/data/qwen2.5-0.5b/layer1/reference_official"
+)
+
+foreach(N IN ITEMS 4 8 24)
+    add_test(
+        NAME Qwen${N}LayerComparison
+        COMMAND qwen_multilayer_test
+            ${N}
+            "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+endforeach()
+
+add_test(
+    NAME QwenFullLogits
+    COMMAND qwen_logits_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/data/qwen2.5-0.5b"
+        "${CMAKE_CURRENT_SOURCE_DIR}/data/qwen2.5-0.5b/model_head_data"
+        "${CMAKE_CURRENT_SOURCE_DIR}/data/qwen2.5-0.5b/model_head_data/reference_official"
 )

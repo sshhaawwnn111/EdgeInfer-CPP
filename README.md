@@ -1,8 +1,8 @@
 # EdgeInfer-CPP
 
-**A correctness-first C++17/CUDA inference runtime for Qwen2.5, built from GPU operators to a working single-layer decoder.**
+**A correctness-first C++17/CUDA inference runtime for Qwen2.5, validated end-to-end against Hugging Face in FP32.**
 
-> **目前狀態（2026-12-01）：** 已完成 FP32 單 Token、單層 Qwen2.5-0.5B Decoder 的主要算子與組合，使用**真實 Layer 0 權重**對照**自訂 PyTorch FP32 Reference**，5 個連續位置全部通過；CTest **7/7 PASS**。**尚未完成** Hugging Face 原生 `forward()` 交叉驗證、24 層完整模型推論或文字生成。
+> **目前狀態（2026-12-03）：** 已完成 Qwen2.5-0.5B-Instruct 的 24 層 FP32 前向推論，包括 per-layer KV Cache、Final RMSNorm 與 tied embedding / LM Head。對照 Hugging Face FP32，5/5 Token 位置的全詞彙 logits 通過嚴格混合絕對／相對誤差檢查，Greedy Argmax 全部一致；KV Cache reset 測試通過。**尚未完成**文字生成迴圈、長 Context 支援或 FP16/INT4 最佳化。
 >
 > 
 > **Status:** Experimental / educational systems project, **not** a production-ready LLM serving engine.
@@ -16,10 +16,10 @@ EdgeInfer-CPP 的目標是由底層開始實作可理解、可驗證、可量測
 - 使用 **CPU / PyTorch Reference** 驗證數值正確性，再逐步接上真實模型權重。
 - 未來比較 **精度、延遲、吞吐量與記憶體使用量**，作為 FP16/BF16、量化、Kernel Fusion 和推論最佳化的基準。
 
-### Current execution path / 已實作計算路徑
+### Decoder block execution path / Decoder Block 計算路徑
 
 ```text
-Input hidden state [896] (one token)
+Input hidden state [896] (one token, sequential decode)
            |
       RMSNorm (input)
            |
@@ -47,14 +47,14 @@ Input hidden state [896] (one token)
                Output hidden [896]
 ```
 
-目前執行流程為**逐 Token Decode**；先前標示為 Prefill 的測試亦是循序處理 Token，**不是批次 Prefill Kernel**。
+Runtime 依序執行 24 個 Decoder Blocks，之後套用 Final RMSNorm 與 tied embedding / LM Head，輸出完整詞彙 logits。執行流程仍為**逐 Token Decode**；不支援批次 Prefill。
 
 ## Model configuration / 目標模型
 
 | 設定 | Qwen2.5-0.5B-Instruct |
 |---|---:|
 | Hidden size | 896 |
-| Decoder layers (target model) | 24 |
+| Decoder layers | 24 |
 | Query heads | 14 |
 | KV heads | 2 |
 | Head dimension | 64 |
@@ -62,9 +62,9 @@ Input hidden state [896] (one token)
 | RMSNorm epsilon | `1e-6` |
 | RoPE theta | `1,000,000` |
 | Current runtime data type | FP32 |
-| Current GQA cache limit | **16 tokens** |
+| Current context limit | **16 tokens** |
 
-第 0 層已支援 Q/K/V Projection Bias；Output Projection 與 MLP Projection 不使用 Bias。上述「24 層」是模型目標架構，**不是目前已完成的執行能力**。
+第 0 層已支援 Q/K/V Projection Bias；Output Projection 與 MLP Projection 不使用 Bias。24 層均已接入 FP32 前向執行路徑。
 
 ## Implemented components / 已完成元件
 
@@ -81,14 +81,25 @@ Input hidden state [896] (one token)
 | Decoder layer | Attention + two RMSNorms + MLP + residuals | 5 positions + reset/reuse PASS |
 | Weight loader validation | Flat little-endian FP32 `.bin` + expected shape/byte count | 12 weights + 5 embeddings round-trip PASS |
 | Real-weight Layer 0 | Qwen2.5-0.5B Layer 0 weights vs **custom PyTorch FP32** | 5/5 positions PASS |
+| Full Qwen2.5-0.5B forward | 24 Decoder layers + per-layer KV Cache + Final RMSNorm + tied embedding / LM Head | 5 token positions vs Hugging Face FP32; argmax matched, strict mixed tolerance PASS |
 
-**注意：** GPU 單層算子正確性測試、真實權重匯入與完整模型可運作是不同的里程碑；這份 README 僅把有實測輸出的項目列為已完成。
+**注意：** 單層自訂 Reference 驗證與完整模型 Hugging Face 交叉驗證是不同的測試；以上只列出已實際執行並通過的項目。
 
-## Numerical validation / 真實權重數值驗證
+## Numerical validation / 數值驗證
 
-從 `Qwen/Qwen2.5-0.5B-Instruct` 的 Safetensors 取出第 0 層 12 組權重，轉為 FP32 並讀入 GPU；使用五個真實 Token Embeddings，在 Position 0–4 依序進行 Decode。
+### Full-model Hugging Face FP32 cross-check
 
-**比較對象：自訂 FP32 PyTorch Layer 0 Reference（非 Hugging Face 原生 `forward()`）。**
+完整 Qwen2.5-0.5B-Instruct FP32 前向推論與 Hugging Face FP32 結果比對，涵蓋 24 層 Decoder、Final RMSNorm 與完整詞彙 logits（151,936 維）。在 5 個測試 Token 位置，全部位置的 Greedy Argmax Token ID 與 Hugging Face 一致，所有 logits 均通過嚴格混合絕對／相對誤差檢查。
+
+- 測試位置：**5/5 PASS**，Greedy Argmax Token ID **5/5 一致**。
+- 全域最大 logits 絕對誤差：`9.536743e-05`。
+- 各位置 RMSE：`1.138070e-05` 至 `1.855153e-05`。
+- Strict mixed absolute/relative tolerance：**0 failures**。
+- KV Cache reset 測試：**PASS**。
+
+### Real-weight Layer 0 comparison / 真實權重單層比對
+
+使用 Qwen2.5-0.5B-Instruct 的 Layer 0 真實權重，將 EdgeInfer 輸出與自訂 FP32 PyTorch Layer 0 Reference 比對；此為較早的單層測試，與上方完整模型 Hugging Face 驗證分開記錄。
 
 | Position | Max absolute error | RMSE | Failed elements | Nonfinite | Result |
 |---:|---:|---:|---:|---:|---|
@@ -98,10 +109,7 @@ Input hidden state [896] (one token)
 | 3 | `1.287460e-05` | `1.414413e-06` | 0 | 0 | PASS |
 | 4 | `7.152557e-06` | `7.012295e-07` | 0 | 0 | PASS |
 
-- **最大觀察誤差：** `1.287460e-05`（Position 3）。
-- **測試容許值：** 對每一元素使用 `abs_error <= 1e-3 + 1e-3 * abs(reference)`；上表的數值是**實測誤差**，不是容許值。
-- **限制：** 只有五個連續位置與單層的 FP32 測試；不能外推到長 Context、全部 24 層或其他精度。
-- **下一個驗證關卡：** 與 Hugging Face **原生 Qwen2DecoderLayer Forward** 的輸出交叉比對，排除兩份自訂實作共享相同模型理解錯誤的可能。
+單層測試容許值為每一元素 `abs_error <= 1e-3 + 1e-3 * abs(reference)`；表中為實測誤差。
 
 ### Test suite / 回歸測試
 
@@ -186,7 +194,7 @@ EdgeInfer-CPP/
 ├── scripts/
 │   ├── export_layer0.py
 │   ├── generate_layer0_reference.py
-│   └── verify_hf_layer0.py     # prepared, native HF validation not yet reported
+│   └── verify_hf_layer0.py
 ├── benchmarks/               # earlier RMSNorm benchmarks
 ├── models/                   # downloaded models; not committed
 ├── data/
@@ -243,18 +251,15 @@ ctest --test-dir build --output-on-failure
 
 **重要：** CTest 中的真實權重測試依賴 `data/qwen2.5-0.5b/layer0/` 存在；如果尚未下載／匯出模型資料，這些測試不會像一般純程式測試一樣開箱即過。這些 `.bin` 為本地測試產物，不包含在 Repository。
 
-### Native Hugging Face cross-check (pending)
-
-已規劃使用 `scripts/verify_hf_layer0.py`，以 Hugging Face 原生 Forward 擷取 Layer 0 輸出，再與自訂 PyTorch / EdgeInfer 輸出比對。**截至本 README 日期尚未收到此項測試的執行結果，因此不能宣稱已通過。**
-
 ## Design choices & limitations / 工程取捨與限制
 
 - **Correctness before performance：** 先使用 FP32、CPU/PyTorch Reference 與 CTest 穩定數值行為，再追求低精度與融合最佳化。
 - **Row-major cuBLAS mapping：** 透過 SGEMM 的轉置旗標與維度安排，避免為 `Y = XWᵀ` 額外建立矩陣轉置 Buffer；**這不代表整體推論零拷貝**。
-- **Persistent GPU buffers：** `CudaBuffer` 與單層 KV Cache 重用裝置記憶體；仍有同步、複製與 cuBLAS 開銷。
+- **Persistent GPU buffers：** `CudaBuffer` 與 per-layer KV Cache 重用裝置記憶體；仍有同步、複製與 cuBLAS 開銷。
 - **Single-token decode only：** 尚未實作真正的 Batch Prefill、Continuous Batching 或 Paged Attention。
-- **Limited context：** 目前 GQA Kernel 最多支援 **16 tokens**，無法處理一般長 Prompt。
-- **Model scope：** 只驗證了真實 Qwen **Layer 0**；目前沒有完整 24 層推論、Tokenizer、Logits 或 Autoregressive Generation。
+- **Limited context：** 目前每個序列最多支援 **16 tokens**，無法處理一般長 Prompt。
+- **Generation scope：** 已輸出完整詞彙 logits，但尚未完成 Tokenizer 整合與 Autoregressive Text Generation 迴圈。
+- **Precision scope：** 完整模型目前驗證精度為 FP32；尚無 FP16、BF16 或 INT4 最佳化。
 - **No measured end-to-end speedup：** 尚無正式的 TTFT、TPOT、tokens/sec、Peak VRAM、PyTorch/vLLM 公平對照，不應寫出「提升 X%」之類結論。
 
 ## Roadmap / 接下來的里程碑
@@ -264,11 +269,11 @@ ctest --test-dir build --output-on-failure
 - [x] 模組化 Runtime、Attention Layer 與 Decoder Layer
 - [x] 匯出／載入真實 Qwen2.5 Layer 0 權重
 - [x] 真實 Layer 0 與自訂 PyTorch Reference 比對（5/5 PASS）
-- [ ] **與 Hugging Face 原生 Layer 0 Forward 交叉驗證**
+- [x] **完整 24 層 FP32 前向與 Hugging Face 比對（5 個 Token 位置）**
 - [ ] 將現有 16-token GQA 擴展至實際可用 Context
 - [ ] 支援真正的 Batched Prefill、合理的 Stream/Workspace 管理
-- [ ] 串接 24 層 Decoder、Final RMSNorm、LM Head
-- [ ] Tokenizer 與 Autoregressive Token Generation
+- [x] 串接 24 層 Decoder、Final RMSNorm、Tied Embedding / LM Head
+- [ ] Tokenizer 與 Autoregressive Text Generation 迴圈
 - [ ] 測量 End-to-end Latency、Throughput、Peak VRAM
 - [ ] FP16 / BF16、INT8 / INT4、Kernel Fusion 與可重現的效能比較
 
@@ -285,4 +290,4 @@ ctest --test-dir build --output-on-failure
 
 ---
 
-*Last updated: 2026-12-01. All measured results are tied to the stated test setup; unverified claims are intentionally excluded.*
+*Last updated: 2026-12-03. All measured results are tied to the stated test setup; unverified claims are intentionally excluded.*
