@@ -14,7 +14,10 @@ add_library(edgeinfer STATIC
     src/kernels/gqa_attention.cu
     src/kernels/linear.cu
     src/kernels/transformer_ops.cu
+    
     src/io/tensor_loader.cpp
+    src/runtime/model_weights.cpp
+    src/runtime/inference_engine.cpp
 )
 
 target_include_directories(edgeinfer PUBLIC

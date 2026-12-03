@@ -2,6 +2,7 @@
 #pragma once
 
 #include "edgeinfer/decoder_layer.h"
+#include "edgeinfer/runtime/model_weights.h"
 
 #include <array>
 #include <filesystem>
@@ -132,51 +133,6 @@ public:
     }
 
 private:
-    struct WeightSpec {
-        const char* filename;
-        size_t elements;
-    };
-
-    inline static constexpr std::array<WeightSpec, 12>
-    WEIGHT_SPECS{{
-        {"input_norm", H},
-        {"post_norm", H},
-        {"wq", H * H},
-        {"wk", K * H},
-        {"wv", K * H},
-        {"wo", H * H},
-        {"bq", H},
-        {"bk", K},
-        {"bv", K},
-        {"w_gate", M * H},
-        {"w_up", M * H},
-        {"w_down", H * M}
-    }};
-
-    static std::vector<float> read_fp32(
-        const fs::path& path,
-        size_t elements
-    ) {
-        const size_t bytes = elements * sizeof(float);
-
-        if (!fs::is_regular_file(path) ||
-            fs::file_size(path) != bytes) {
-            throw std::runtime_error(
-                "Missing or invalid tensor: " + path.string());
-        }
-
-        std::vector<float> values(elements);
-        std::ifstream file(path, std::ios::binary);
-
-        if (!file.read(
-                reinterpret_cast<char*>(values.data()),
-                static_cast<std::streamsize>(bytes))) {
-            throw std::runtime_error(
-                "Unable to read tensor: " + path.string());
-        }
-
-        return values;
-    }
 
     class LayerState {
     public:
@@ -184,38 +140,14 @@ private:
             cublasHandle_t handle,
             const fs::path& directory,
             int max_tokens
-        ) {
-            weights_.reserve(WEIGHT_SPECS.size());
-
-            for (const auto& spec : WEIGHT_SPECS) {
-                auto host = read_fp32(
-                    directory /
-                        (std::string(spec.filename) + ".bin"),
-                    spec.elements
-                );
-
-                CudaBuffer device(
-                    host.size() * sizeof(float));
-
-                device.copy_from_host(
-                    host.data(), device.size_bytes());
-
-                weights_.push_back(std::move(device));
-            }
-
-            auto ptr = [this](size_t index) {
-                return weights_.at(index).as<float>();
-            };
-
-            DecoderWeights w{
-                ptr(0), ptr(1),
-                ptr(2), ptr(3), ptr(4), ptr(5),
-                ptr(6), ptr(7), ptr(8),
-                ptr(9), ptr(10), ptr(11)
-            };
-
+        )
+            : weights_(directory)
+        {
             decoder_ = std::make_unique<DecoderLayer>(
-                handle, w, max_tokens);
+                handle,
+                weights_.view(),
+                max_tokens
+            );
         }
 
         void forward(const float* x, float* output) {
@@ -231,8 +163,8 @@ private:
         }
 
     private:
-        // Destroy decoder before GPU weights.
-        std::vector<CudaBuffer> weights_;
+        // Declared first: destroyed after decoder_.
+        ModelWeights weights_;
         std::unique_ptr<DecoderLayer> decoder_;
     };
 

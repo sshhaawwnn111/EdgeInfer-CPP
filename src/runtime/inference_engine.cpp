@@ -1,0 +1,290 @@
+
+#include "edgeinfer/runtime/inference_engine.h"
+
+#include "edgeinfer/io/tensor_loader.h"
+#include "edgeinfer/transformer_model.h"
+#include "edgeinfer/transformer_ops.h"
+#include "edgeinfer/linear.h"
+#include "edgeinfer/cuda_check.h"
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace edgeinfer {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr int H = 896;
+constexpr int V = InferenceEngine::VOCAB_SIZE;
+constexpr int NUM_LAYERS = 24;
+constexpr int CONTEXT = InferenceEngine::MAX_CONTEXT;
+
+std::vector<fs::path> find_layers(
+    const fs::path& root
+) {
+    std::vector<fs::path> paths;
+    paths.reserve(NUM_LAYERS);
+
+    for (int i = 0; i < NUM_LAYERS; ++i) {
+        const std::string name =
+            "layer" + std::to_string(i);
+
+        const fs::path with_suffix =
+            root / (name + "_data");
+
+        const fs::path without_suffix =
+            root / name;
+
+        if (fs::is_directory(with_suffix)) {
+            paths.push_back(with_suffix);
+        } else if (fs::is_directory(without_suffix)) {
+            paths.push_back(without_suffix);
+        } else {
+            throw std::runtime_error(
+                "Missing decoder directory: " + name);
+        }
+    }
+
+    return paths;
+}
+
+CudaBuffer upload(const std::vector<float>& values) {
+    CudaBuffer device(
+        values.size() * sizeof(float));
+
+    device.copy_from_host(
+        values.data(),
+        device.size_bytes());
+
+    return device;
+}
+
+} // namespace
+
+class InferenceEngine::Impl {
+public:
+    Impl(
+        const fs::path& layers_root,
+        const fs::path& head_dir
+    )
+        : model_(find_layers(layers_root), CONTEXT),
+          final_norm_(upload(
+              io::TensorLoader::read_fp32(
+                  head_dir / "final_norm.bin", H))),
+          embedding_host_(
+              io::TensorLoader::read_fp32(
+                  head_dir / "embedding.bin",
+                  static_cast<std::size_t>(V) * H)),
+          embedding_gpu_(upload(embedding_host_)),
+          input_(H * sizeof(float)),
+          decoder_output_(H * sizeof(float)),
+          normalized_(H * sizeof(float)),
+          logits_gpu_(
+              static_cast<std::size_t>(V) *
+              sizeof(float)),
+          logits_host_(V)
+    {
+        // Match the default stream currently used
+        // by TransformerModel and its CUDA kernels.
+        head_handle_.set_stream(nullptr);
+    }
+
+    int consume(int token_id) {
+        if (token_id < 0 || token_id >= V) {
+            throw std::out_of_range("Invalid token ID");
+        }
+
+        if (model_.cache_length() >= CONTEXT) {
+            throw std::out_of_range(
+                "Maximum context length reached");
+        }
+
+        // 1. CPU embedding lookup.
+        const float* embedding =
+            embedding_host_.data() +
+            static_cast<std::size_t>(token_id) * H;
+
+        input_.copy_from_host(
+            embedding, H * sizeof(float));
+
+        // 2. 24-layer Decoder.
+        model_.forward(
+            input_.as<float>(),
+            decoder_output_.as<float>());
+
+        // 3. Final RMSNorm.
+        rmsnorm_fp32(
+            decoder_output_.as<float>(),
+            final_norm_.as<float>(),
+            normalized_.as<float>(),
+            H, 1e-6f);
+
+        // 4. Tied LM Head.
+        linear_fp32(
+            head_handle_.get(),
+            normalized_.as<float>(),
+            embedding_gpu_.as<float>(),
+            logits_gpu_.as<float>(),
+            1, H, V);
+
+        CUDA_CHECK(cudaDeviceSynchronize());
+
+        // 5. Copy logits and perform CPU argmax.
+        logits_gpu_.copy_to_host(
+            logits_host_.data(),
+            static_cast<std::size_t>(V) *
+            sizeof(float));
+
+        for (float x : logits_host_) {
+            if (!std::isfinite(x)) {
+                throw std::runtime_error(
+                    "Non-finite logits");
+            }
+        }
+
+        return static_cast<int>(
+            std::max_element(
+                logits_host_.begin(),
+                logits_host_.end()
+            ) - logits_host_.begin());
+    }
+
+    std::vector<int> generate(
+        const std::vector<int>& prompt,
+        int max_new_tokens
+    ) {
+        if (prompt.empty()) {
+            throw std::invalid_argument(
+                "Prompt cannot be empty");
+        }
+
+        if (max_new_tokens <= 0) {
+            throw std::invalid_argument(
+                "max_new_tokens must be positive");
+        }
+
+        // In order to generate N tokens, the model
+        // consumes prompt_size + N - 1 tokens.
+        //
+        // Use a stricter upper bound for now so that
+        // prompt + output also fits in 16 tokens.
+        if (prompt.size() > CONTEXT ||
+            static_cast<std::size_t>(max_new_tokens) >
+                CONTEXT - prompt.size()) {
+            throw std::invalid_argument(
+                "Prompt + generation exceeds context");
+        }
+
+        for (int id : prompt) {
+            if (id < 0 || id >= V) {
+                throw std::out_of_range(
+                    "Prompt contains invalid token ID");
+            }
+        }
+
+        // Every generate() call starts a fresh sequence.
+        model_.reset();
+
+        std::vector<int> result;
+        result.reserve(
+            static_cast<std::size_t>(max_new_tokens));
+
+        try {
+            int next_id = -1;
+
+            // Sequential prompt prefill.
+            for (int id : prompt) {
+                next_id = consume(id);
+            }
+
+            result.push_back(next_id);
+
+            // Feed back the actual generated tokens.
+            for (int step = 1;
+                 step < max_new_tokens;
+                 ++step) {
+                next_id = consume(result.back());
+                result.push_back(next_id);
+            }
+
+            return result;
+        } catch (...) {
+            // The model may have partially advanced
+            // its layer caches if a CUDA call failed.
+            // Restore the single-sequence state.
+            try {
+                model_.reset();
+            } catch (...) {
+                // Preserve the original exception.
+            }
+            throw;
+        }
+    }
+
+    void reset() {
+        model_.reset();
+    }
+
+    int cache_length() const {
+        return model_.cache_length();
+    }
+
+private:
+    // Declare the model before dependent storage so
+    // its destructor runs after other members.
+    TransformerModel model_;
+
+    CublasHandle head_handle_;
+
+    CudaBuffer final_norm_;
+
+    // Host copy is used for embedding lookup.
+    std::vector<float> embedding_host_;
+
+    // GPU copy is reused by the tied LM Head.
+    CudaBuffer embedding_gpu_;
+
+    CudaBuffer input_;
+    CudaBuffer decoder_output_;
+    CudaBuffer normalized_;
+    CudaBuffer logits_gpu_;
+
+    std::vector<float> logits_host_;
+};
+
+InferenceEngine::InferenceEngine(
+    const fs::path& layers_root,
+    const fs::path& model_head_dir
+)
+    : impl_(std::make_unique<Impl>(
+          layers_root, model_head_dir))
+{
+}
+
+InferenceEngine::~InferenceEngine() = default;
+
+std::vector<int> InferenceEngine::generate(
+    const std::vector<int>& prompt_ids,
+    int max_new_tokens
+) {
+    return impl_->generate(
+        prompt_ids, max_new_tokens);
+}
+
+void InferenceEngine::reset() {
+    impl_->reset();
+}
+
+int InferenceEngine::cache_length() const {
+    return impl_->cache_length();
+}
+
+} // namespace edgeinfer

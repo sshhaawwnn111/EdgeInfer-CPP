@@ -1,0 +1,58 @@
+
+#pragma once
+
+#include <filesystem>
+#include <memory>
+#include <vector>
+
+namespace edgeinfer {
+
+// Qwen2.5-0.5B FP32 inference engine.
+// Single sequence, greedy decoding.
+//
+// Current limitations:
+// - 24 decoder layers
+// - Maximum context length: 16
+// - Sequential single-token execution
+// - Token IDs are provided by the caller
+class InferenceEngine {
+public:
+    static constexpr int VOCAB_SIZE = 151936;
+    static constexpr int MAX_CONTEXT = 16;
+
+    InferenceEngine(
+        const std::filesystem::path& layers_root,
+        const std::filesystem::path& model_head_dir
+    );
+
+    ~InferenceEngine();
+
+    InferenceEngine(const InferenceEngine&) = delete;
+    InferenceEngine& operator=(const InferenceEngine&) = delete;
+
+    // Starts a new independent sequence.
+    //
+    // prompt_ids: at least one valid token ID
+    // max_new_tokens: positive integer
+    //
+    // Returns generated token IDs only,
+    // excluding the original prompt.
+    //
+    // Does not stop on EOS in this version.
+    std::vector<int> generate(
+        const std::vector<int>& prompt_ids,
+        int max_new_tokens
+    );
+
+    // Explicitly clear all decoder KV caches.
+    void reset();
+
+    int cache_length() const;
+
+private:
+    // PImpl: CUDA/cuBLAS details stay private.
+    class Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace edgeinfer
