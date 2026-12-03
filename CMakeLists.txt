@@ -14,6 +14,7 @@ add_library(edgeinfer STATIC
     src/kernels/gqa_attention.cu
     src/kernels/linear.cu
     src/kernels/transformer_ops.cu
+    src/io/tensor_loader.cpp
 )
 
 target_include_directories(edgeinfer PUBLIC
@@ -116,6 +117,14 @@ target_link_libraries(qwen_logits_test
     PRIVATE edgeinfer
 )
 
+add_executable(qwen_generate_test
+    tests/qwen_generate_test.cu
+)
+
+target_link_libraries(qwen_generate_test
+    PRIVATE edgeinfer
+)
+
 enable_testing()
 
 add_test(
@@ -186,4 +195,12 @@ add_test(
         "${CMAKE_CURRENT_SOURCE_DIR}/data/qwen2.5-0.5b"
         "${CMAKE_CURRENT_SOURCE_DIR}/data/qwen2.5-0.5b/model_head_data"
         "${CMAKE_CURRENT_SOURCE_DIR}/data/qwen2.5-0.5b/model_head_data/reference_official"
+)
+
+add_test(
+    NAME QwenGreedyGeneration
+    COMMAND qwen_generate_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/data/qwen2.5-0.5b"
+        "${CMAKE_CURRENT_SOURCE_DIR}/data/qwen2.5-0.5b/model_head_data"
+        "${CMAKE_CURRENT_SOURCE_DIR}/data/qwen2.5-0.5b/greedy_reference"
 )
