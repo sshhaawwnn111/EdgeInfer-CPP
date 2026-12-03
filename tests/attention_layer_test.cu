@@ -1,5 +1,6 @@
 
 #include "edgeinfer/model/attention_layer.h"
+#include "edgeinfer/kernels/linear.h"
 
 #include <algorithm>
 #include <cmath>

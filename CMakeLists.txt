@@ -15,10 +15,12 @@ add_library(edgeinfer STATIC
     src/kernels/linear.cu
     src/kernels/transformer_ops.cu
 
+    src/model/attention_layer.cpp
     src/model/decoder_layer.cpp
     src/model/transformer_model.cpp
 
     src/io/tensor_loader.cpp
+    src/runtime/kv_cache.cpp
     src/runtime/model_weights.cpp
     src/runtime/inference_engine.cpp
 )
