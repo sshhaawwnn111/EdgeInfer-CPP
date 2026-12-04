@@ -79,12 +79,10 @@ public:
           final_norm_(upload(
               io::TensorLoader::read_fp32(
                   head_dir / "final_norm.bin", H))),
-          embedding_host_(
+          embedding_gpu_(upload(
               io::TensorLoader::read_fp32(
                   head_dir / "embedding.bin",
-                  static_cast<std::size_t>(V) * H)),
-          embedding_gpu_(upload(embedding_host_)),
-          input_(H * sizeof(float)),
+                  static_cast<std::size_t>(V) * H))),
           decoder_output_(H * sizeof(float)),
           normalized_(H * sizeof(float)),
           logits_gpu_(
@@ -107,17 +105,14 @@ public:
                 "Maximum context length reached");
         }
 
-        // 1. CPU embedding lookup.
+        // 1. Select the token's row from the GPU embedding table.
         const float* embedding =
-            embedding_host_.data() +
+            embedding_gpu_.as<float>() +
             static_cast<std::size_t>(token_id) * H;
-
-        input_.copy_from_host(
-            embedding, H * sizeof(float));
 
         // 2. 24-layer Decoder.
         model_.forward(
-            input_.as<float>(),
+            embedding,
             decoder_output_.as<float>());
 
         // 3. Final RMSNorm.
@@ -246,13 +241,9 @@ private:
 
     CudaBuffer final_norm_;
 
-    // Host copy is used for embedding lookup.
-    std::vector<float> embedding_host_;
-
-    // GPU copy is reused by the tied LM Head.
+    // GPU table is used for embedding lookup and the tied LM Head.
     CudaBuffer embedding_gpu_;
 
-    CudaBuffer input_;
     CudaBuffer decoder_output_;
     CudaBuffer normalized_;
     CudaBuffer logits_gpu_;
