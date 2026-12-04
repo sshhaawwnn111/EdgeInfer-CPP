@@ -38,9 +38,9 @@ AttentionLayer::AttentionLayer(
             "Invalid AttentionLayer arguments");
     }
 
-    if (max_tokens < 1 || max_tokens > 16) {
+    if (max_tokens < 1 || max_tokens > 128) {
         throw std::invalid_argument(
-            "Current GQA supports 1..16 tokens");
+            "Current GQA supports 1..128 tokens");
     }
 }
 

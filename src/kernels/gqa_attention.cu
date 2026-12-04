@@ -7,7 +7,7 @@
 
 namespace edgeinfer {
 
-constexpr int MAX_CONTEXT = 16;
+constexpr int MAX_CONTEXT = 128;
 
 // One block processes one query head.
 // Each thread handles one dimension.

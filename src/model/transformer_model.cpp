@@ -60,9 +60,9 @@ TransformerModel::TransformerModel(
             "This Qwen2.5-0.5B model has 24 layers");
     }
 
-    if (max_tokens < 1 || max_tokens > 16) {
+    if (max_tokens < 1 || max_tokens > 128) {
         throw std::invalid_argument(
-            "Current GQA supports 1..16 tokens");
+            "Current GQA supports 1..128 tokens");
     }
 
     layers_.reserve(directories.size());

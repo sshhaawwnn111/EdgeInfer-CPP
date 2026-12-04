@@ -12,13 +12,13 @@ namespace edgeinfer {
 //
 // Current limitations:
 // - 24 decoder layers
-// - Maximum context length: 16
+// - Maximum context length: 128
 // - Sequential single-token execution
 // - Token IDs are provided by the caller
 class InferenceEngine {
 public:
     static constexpr int VOCAB_SIZE = 151936;
-    static constexpr int MAX_CONTEXT = 16;
+    static constexpr int DEFAULT_CONTEXT = 128;
 
     InferenceEngine(
         const std::filesystem::path& layers_root,

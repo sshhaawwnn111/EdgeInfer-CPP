@@ -9,7 +9,7 @@ namespace edgeinfer {
 // KV: [cache_length, kv_heads, head_dim]
 // Out: [q_heads, head_dim]
 //
-// Initial implementation limits cache_length <= 16.
+// Current implementation limits cache_length <= 128.
 void gqa_decode(
     const float* q,
     const float* cache_k,

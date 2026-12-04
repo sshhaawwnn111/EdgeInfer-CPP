@@ -25,7 +25,7 @@ namespace {
 constexpr int H = 896;
 constexpr int V = InferenceEngine::VOCAB_SIZE;
 constexpr int NUM_LAYERS = 24;
-constexpr int CONTEXT = InferenceEngine::MAX_CONTEXT;
+constexpr int CONTEXT = InferenceEngine::DEFAULT_CONTEXT;
 
 std::vector<fs::path> find_layers(
     const fs::path& root
@@ -169,8 +169,8 @@ public:
         // In order to generate N tokens, the model
         // consumes prompt_size + N - 1 tokens.
         //
-        // Use a stricter upper bound for now so that
-        // prompt + output also fits in 16 tokens.
+        // Use a stricter upper bound so prompt + output
+        // also fits in the configured context.
         if (prompt.size() > CONTEXT ||
             static_cast<std::size_t>(max_new_tokens) >
                 CONTEXT - prompt.size()) {
