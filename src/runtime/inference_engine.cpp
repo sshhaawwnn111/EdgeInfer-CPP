@@ -8,6 +8,7 @@
 #include "edgeinfer/core/cuda_check.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <memory>
@@ -154,7 +155,8 @@ public:
 
     std::vector<int> generate(
         const std::vector<int>& prompt,
-        int max_new_tokens
+        int max_new_tokens,
+        GenerationTimings* timings = nullptr
     ) {
         if (prompt.empty()) {
             throw std::invalid_argument(
@@ -196,11 +198,29 @@ public:
             int next_id = -1;
 
             // Sequential prompt prefill.
+            std::chrono::steady_clock::time_point prefill_start;
+            if (timings) {
+                prefill_start =
+                    std::chrono::steady_clock::now();
+            }
+
             for (int id : prompt) {
                 next_id = consume(id);
             }
 
             result.push_back(next_id);
+
+            std::chrono::steady_clock::time_point decode_start;
+            if (timings) {
+                timings->prefill_and_first_token_ms =
+                    std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() -
+                        prefill_start).count();
+                if (max_new_tokens > 1) {
+                    decode_start =
+                        std::chrono::steady_clock::now();
+                }
+            }
 
             // Feed back the actual generated tokens.
             for (int step = 1;
@@ -208,6 +228,14 @@ public:
                  ++step) {
                 next_id = consume(result.back());
                 result.push_back(next_id);
+            }
+
+            if (timings) {
+                timings->decode_ms = max_new_tokens > 1
+                    ? std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() -
+                        decode_start).count()
+                    : 0.0;
             }
 
             return result;
@@ -268,6 +296,16 @@ std::vector<int> InferenceEngine::generate(
 ) {
     return impl_->generate(
         prompt_ids, max_new_tokens);
+}
+
+GenerationResult InferenceEngine::generate_with_timing(
+    const std::vector<int>& prompt_ids,
+    int max_new_tokens
+) {
+    GenerationTimings timings;
+    auto tokens = impl_->generate(
+        prompt_ids, max_new_tokens, &timings);
+    return {std::move(tokens), timings};
 }
 
 void InferenceEngine::reset() {

@@ -7,6 +7,16 @@
 
 namespace edgeinfer {
 
+struct GenerationTimings {
+    double prefill_and_first_token_ms = 0.0;
+    double decode_ms = 0.0;
+};
+
+struct GenerationResult {
+    std::vector<int> tokens;
+    GenerationTimings timings;
+};
+
 // Qwen2.5-0.5B FP32 inference engine.
 // Single sequence, greedy decoding.
 //
@@ -40,6 +50,13 @@ public:
     //
     // Does not stop on EOS in this version.
     std::vector<int> generate(
+        const std::vector<int>& prompt_ids,
+        int max_new_tokens
+    );
+
+    // Prefill timing includes producing the first token.
+    // Decode timing covers the remaining generated tokens.
+    GenerationResult generate_with_timing(
         const std::vector<int>& prompt_ids,
         int max_new_tokens
     );

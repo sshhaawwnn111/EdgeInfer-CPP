@@ -117,23 +117,90 @@ Initial benchmark (CUDA Events; repeated ordinary launches):
 - **Core evidence:**Build general decode layer stack, from 1 to 24 layers.
 - **Architecture decision:**Use alternating buffers to store layer's intermediate result to save space.
 - **Lesson:** 
-Context Limit： 現有 GQA 仍只支援最多 16 Tokens。
-記憶體： 各層權重一次駐留 GPU，尚未進行顯存使用量與 Peak Memory Profiling。
-錯誤恢復： 如果 Forward 中途 CUDA 執行失敗，部分層的 KV Cache 可能已增加長度；目前不能直接安全重試，應先 Reset。
-Stream 管理： 仍使用預設 Stream，且每層 Forward 都有同步開銷。
-測試強度： 目前主要驗證五個位置與 Reset，仍須加入更長序列、邊界值及不同輸入資料的測試。
+    - Context Limit： 現有 GQA 仍只支援最多 16 Tokens。
+    - 記憶體： 各層權重一次駐留 GPU，尚未進行顯存使用量與 Peak Memory Profiling。
+    - 錯誤恢復： 如果 Forward 中途 CUDA 執行失敗，部分層的 KV Cache 可能已增加長度；目前不能直接安全重試，應先 Reset。
+    - Stream 管理： 仍使用預設 Stream，且每層 Forward 都有同步開銷。
+    - 測試強度： 目前主要驗證五個位置與 Reset，仍須加入更長序列、邊界值及不同輸入資料的測試。
 
-## Current status (2026-12-01)
+### M14 — Testing against official hugging face model inference (2026-12-03)
+- **Core evidence:** 2 decode layer first. 
+- **Architecture decision:** generate reference data with python script using hugging face model.
+- **Lesson:** 
 
-**Verified:** FP32, single-token, single-layer Qwen-style Decoder calculation with real Layer 0 weights agrees with a separately written PyTorch reference over five sequential positions under the current tolerance. Core operator/library/runtime tests passed.
+### M15 — Refactor Code Base (2026-12-04)
+- **Core evidence:** Refactor the code-base, decoupling header files, seperating responsibilities.
+- **Architecture decision:** 
+```text
+EdgeInfer-CPP/
+├── CMakeLists.txt
+├── include/edgeinfer/
+│   ├── core/
+│   ├── io/
+│   ├── kernels/
+│   ├── model/
+│   └── runtime/
+├── src/
+│   ├── io/
+│   ├── kernels/
+│   ├── model/
+│   └── runtime/
+├── apps/
+├── tests/
+├── scripts/
+├── experiments/
+├── benchmarks/
+├── data/       # local exported tensors and references
+├── models/     # downloaded model files
+├── DEVLOG.md
+└── README.md
+```
+- **Lesson:** 
 
-**Not yet verified / not implemented as a finished capability:**
+### M16 — Small optimization (2026-12-04)
+- **Core evidence:** 
+    - Update max token length to 128
 
-- Native Hugging Face Qwen2 Layer 0 `forward()` cross-check (next immediate gate).
-- Full 24-layer network, final RMSNorm, LM head, tokenizer, token generation.
-- Proper batched prefill, long-context GQA, paged KV cache, continuous batching or production serving.
-- FP16/BF16 execution, INT4/W4A16, quantization accuracy, operator fusion performance.
-- End-to-end tokens/sec, TTFT, TPOT, peak VRAM, apples-to-apples PyTorch/vLLM comparison.
+    - Optimize by making input embedding and output LM head use the same weight in GPU memory.
+
+- **Architecture decision:** 
+- **Lesson:** 
+
+### M17 — Long prompt test and Initial Benchmark (2026-12-05)
+- **Core evidence:** 
+    - Prompt length : 32, 64, 120 + 8 auto-regressive token generation test passed.
+
+#### Benchmark summary
+
+Each run generated 8 tokens using FP32 with 5 timed repeats. The benchmark now reports prefill/first-token latency, decode-only latency, and full end-to-end latency separately.
+
+| Prompt tokens | Model load (ms) | Median prefill + first-token (ms) | Mean decode latency, 7 tokens (ms) | Median decode latency (ms) | P95 decode latency (ms) | Decode-only TPS |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 879.407 | 395.295 | 89.174 | 89.196 | 89.292 | 78.479 |
+| 64 | 886.845 | 813.491 | 93.726 | 93.732 | 93.969 | 74.681 |
+| 120 | 865.722 | 1583.791 | 101.025 | 101.042 | 101.331 | 69.278 |
+
+| Prompt tokens | Mean end-to-end (ms) | Median end-to-end (ms) | P95 end-to-end (ms) | End-to-end TPS |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 484.500 | 484.558 | 484.998 | 16.510 |
+| 64 | 906.777 | 907.109 | 907.375 | 8.819 |
+| 120 | 1686.069 | 1684.843 | 1690.852 | 4.748 |
+
+| GPU memory measurement | MiB |
+| --- | ---: |
+| Free before model load | 5671 |
+| Free after model load | 3617 |
+| Free after generation trials | 3617 |
+| Decrease during model load | 2054 |
+
+
+
+- **Architecture decision:** 
+    - Moved application, benchmark, and test target definitions into their respective subdirectories’ CMakeLists.txt files, keeping the root CMakeLists.txt focused on shared configuration.
+- **Lesson:** 
+  - Current prompt prefill is sequential, so total request latency increases with prompt length.
+  - Decode-only TPS measures the 7 tokens generated after prefill. The first generated token is produced during prefill, so this metric excludes it. End-to-end TPS counts all 8 generated tokens and includes both prefill and decode; it is useful for full-request throughput, but is not decode-only TPS.
+
 
 ## Next experiment / entry template
 
@@ -164,27 +231,3 @@ Stream 管理： 仍使用預設 Stream，且每層 Forward 都有同步開銷�
 
 主要程式與工具目錄（略去個別測試、腳本和本機產物）：
 
-```text
-EdgeInfer-CPP/
-├── CMakeLists.txt
-├── include/edgeinfer/
-│   ├── core/
-│   ├── io/
-│   ├── kernels/
-│   ├── model/
-│   └── runtime/
-├── src/
-│   ├── io/
-│   ├── kernels/
-│   ├── model/
-│   └── runtime/
-├── apps/
-├── tests/
-├── scripts/
-├── experiments/
-├── benchmarks/
-├── data/       # local exported tensors and references
-├── models/     # downloaded model files
-├── DEVLOG.md
-└── README.md
-```
