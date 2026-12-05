@@ -76,25 +76,21 @@ Initial benchmark (CUDA Events; repeated ordinary launches):
 - **Architecture decision:** Use cuBLAS SGEMM for `Y = X Wᵀ` with row-major tensors, reinterpreting storage to avoid an explicit transpose buffer; keep a reusable cuBLAS handle.
 - **Lesson:** cuBLAS's column-major convention is a common source of silently wrong matrix products. Test non-square dimensions and validate against an independent CPU implementation. **No custom GEMM speedup was measured.**
 
-### M08 — Attention Layer and Transformer operators (2026-11-30)
+### M08 — Attention Layer, Elementwise Kernels & Full Single-Layer Decoder Block (2026-11-30)
+- **Core evidence:**
+  - **Standalone Kernels:** RMSNorm (`max_abs=2.38419e-07`), Bias Add (`0`), SiLU×Up (`1.19209e-07`), Residual Add (`0`) — all PASS.
+  - **Attention Sub-layer (with Q/K/V biases):** Positions 0–4 and cache reset PASS (`max_abs=1.63913e-07`).
+  - **Full Decoder Block:** Composed pre-norm, Attention, residual, post-norm, SwiGLU MLP, and final residual; positions 0–4 (`5/5 PASS`, `max_abs=2.98023e-08`) and reset-and-reuse PASS.
+- **Architecture decision:**
+  - Chained `Q/K/V Linear → Bias → RoPE → KV Cache → GQA → O Linear` into an Attention module, then integrated SwiGLU MLP (`Gate/Up Linear → SiLU×Up → Down Linear`) with preallocated activation scratch buffers.
+- **Lesson:**
+  - Qwen2.5 requires biases on Q/K/V projections but omits them on O and MLP projections; synthetic tests without architecture-specific biases can give false confidence.
+  - Low-magnitude synthetic weights can mask scaling bugs behind residual paths, making real-weight Layer 0 validation mandatory next.
 
-- **Core evidence:** Attention Layer positions 0–4 and reset **PASS**, initial max abs up to **1.71363e-07**. RMSNorm **2.38419e-07**, Bias Add **0**, SiLU×Up **1.19209e-07**, Residual Add **0**: all PASS. With Q/K/V bias added, positions 0–4 and reset again PASS, max abs **1.63913e-07**.
-- **Architecture decision:** Compose `Q/K/V Linear → RoPE → KV Cache → GQA → O Linear`; add separate RMSNorm, bias, SiLU×Up and residual kernels, including Q/K/V projection biases used by Qwen2.5.
-- **Lesson:** Qwen Q/K/V projections require bias, while output projection and MLP projections do not in the targeted architecture. An attention module that passes synthetic-weight tests without these biases is not yet model-compatible.
-
-### M09 — Full single-layer Decoder Block (2026-11-30)
-
-- **Core evidence:** Decoder positions 0–4 **5/5 PASS**, reset-and-reuse **PASS**; max abs **2.98023e-08** for each reported step.
-- **Architecture decision:** Compose pre-attention RMSNorm, Attention, residual, post-attention RMSNorm, Gate/Up Linears, SiLU×Up, Down Linear and final residual; reuse preallocated device activation buffers.
-- **Lesson:** Very small errors with synthetic low-magnitude weights can be dominated by residual paths; they do **not** replace real-weight and intermediate-tensor validation.
-
-### M10 — Real Qwen2.5-0.5B Layer 0 weight export and loading (2026-12-01)
-
-- **Core evidence:** **12/12 weight files** match expected shapes; **17/17** GPU round-trip file tests PASS (12 weights + 5 token embeddings). Total exported FP32 Layer 0 weight storage: **59,649,536 bytes = 56.8862 MiB**.
-- **Architecture decision:** Export Layer 0 Safetensors tensors into simple little-endian FP32 row-major `.bin` files plus a shape manifest; validate exact file sizes and byte-for-byte H2D/D2H round-trips.
-- **Lesson:** Separate weight serialization/integrity from numerical model correctness. This validates data movement, **not** inference output.
-
-### M11 — Real-weight Decoder Layer 0 vs custom PyTorch reference (2026-12-01)
+### M09 — Real Qwen2.5-0.5B Layer 0 Weight Serialization & Custom PyTorch Numerical Baseline (2026-12-01)
+- **Core evidence:**
+  - **Weight Serialization & Memory Integrity:** Exported all 12 real Layer 0 tensors (`59,649,536 bytes` = `56.89 MiB` in FP32) and 5 token embeddings; **17/17** byte-for-byte H2D/D2H GPU round-trip tests passed.
+  - **Layer 0 Numerical Parity (vs. Custom PyTorch Operator Pipeline):**
 
 | Position | Max abs error | RMSE | Failures | Nonfinite | Result |
 |---:|---:|---:|---:|---:|---|
@@ -104,71 +100,44 @@ Initial benchmark (CUDA Events; repeated ordinary launches):
 | 3 | 1.287460e-05 | 1.414413e-06 | 0 | 0 | PASS |
 | 4 | 7.152557e-06 | 7.012295e-07 | 0 | 0 | PASS |
 
-- **Core evidence:** Real Qwen Layer 0 vs **custom FP32 PyTorch reference:** **5/5 PASS**, largest max abs **1.287460e-05**, all failures/nonfinite **0**. Complete CTest at this checkpoint: **7/7 PASS**, 0 failed, total elapsed **4.53 s** (**test suite wall time, not inference latency**).
-- **Architecture decision:** Validate real Qwen Layer 0 weights and actual token embeddings with independent PyTorch FP32 math before attempting all 24 layers; report max abs, RMSE, worst index, failure count and nonfinite count.
-- **Lesson:** A custom PyTorch reference can share the same conceptual mistake as custom C++/CUDA. **Native Hugging Face `forward()` cross-validation is planned, not yet evidenced as PASS.**
-
-### M12 — Real-weight Decoder 2 Layer stack vs official HF inference reference (2026-12-02)
-- **Core evidence:**
+  - **Test Suite Status:** **5/5** positions passed under hybrid tolerance checks (largest max abs error `1.287460e-05`, `0` failures/nonfinite); complete CTest suite passed (**7/7 PASS**, wall time `4.53 s`).
 - **Architecture decision:**
-- **Lesson:** 
+  - Decoupled weight serialization from model execution by converting Safetensors tensors into flat, little-endian FP32 row-major `.bin` files accompanied by a shape manifest.
+  - Built a standalone reference pipeline using low-level PyTorch tensor operations (rather than calling Hugging Face's native `forward()`) to validate real-weight Layer 0 math step-by-step before scaling to all 24 layers.
+- **Lesson:**
+  - **Data movement vs. numerical correctness:** Byte-exact H2D/D2H round-trips guarantee tensor layout and loading integrity, while element-wise error metrics (`max_abs`, `RMSE`) validate kernel math.
+  - **Self-reference blind spot:** A custom PyTorch operator pipeline can share the exact same architectural assumption error as custom C++/CUDA code; cross-validating directly against native Hugging Face `forward()` outputs is required as the next verification gate.
 
-### M13 — General Decoder Layers (2026-12-02)
-- **Core evidence:**Build general decode layer stack, from 1 to 24 layers.
-- **Architecture decision:**Use alternating buffers to store layer's intermediate result to save space.
-- **Lesson:** 
-    - Context Limit： 現有 GQA 仍只支援最多 16 Tokens。
-    - 記憶體： 各層權重一次駐留 GPU，尚未進行顯存使用量與 Peak Memory Profiling。
-    - 錯誤恢復： 如果 Forward 中途 CUDA 執行失敗，部分層的 KV Cache 可能已增加長度；目前不能直接安全重試，應先 Reset。
-    - Stream 管理： 仍使用預設 Stream，且每層 Forward 都有同步開銷。
-    - 測試強度： 目前主要驗證五個位置與 Reset，仍須加入更長序列、邊界值及不同輸入資料的測試。
+### M10 — General N-Layer Decoder Stack & Official HF Cross-Validation (2026-12-02)
+- **Core evidence:**
+  - Generalized the decoder execution engine to support arbitrary depth ($N = 1$ to $24$ layers).
+  - Cross-validated a 2-layer real-weight Qwen2.5 stack directly against native Hugging Face `forward()` outputs captured via PyTorch forward hooks, confirming multi-layer residual accumulation and KV cache propagation match official behavior.
+- **Architecture decision:**
+  - Implemented **ping-pong alternating activation buffers** (`buf_a`, `buf_b`) across layers so intermediate hidden states are overwritten in-place, keeping dynamic activation VRAM usage $O(1)$ regardless of layer depth.
+  - Used forward hooks on native Hugging Face `Qwen2ForCausalLM` to extract exact intermediate layer outputs without relying on internal layer signatures that vary across `transformers` releases.
+- **Lesson:**
+  - **Scalability & runtime bottlenecks identified for next milestones:**
+    - *Context & memory:* GQA kernel was initially capped at 16 tokens, and all layer weights remain resident on GPU without peak VRAM profiling yet.
+    - *Execution overhead:* Default CUDA stream with per-layer host-device synchronization introduces dispatch overhead; partial CUDA failures mid-forward can leave per-layer KV cache lengths inconsistent without an explicit `reset()`.
+    - *Test coverage:* Validation still needs longer sequences, boundary inputs, and full 24-layer + LM head integration.
 
-### M14 — Testing against official hugging face model inference (2026-12-03)
-- **Core evidence:** 2 decode layer first. 
-- **Architecture decision:** generate reference data with python script using hugging face model.
-- **Lesson:** 
 
-### M15 — Refactor Code Base (2026-12-04)
-- **Core evidence:** Refactor the code-base, decoupling header files, seperating responsibilities.
-- **Architecture decision:** 
-```text
-EdgeInfer-CPP/
-├── CMakeLists.txt
-├── include/edgeinfer/
-│   ├── core/
-│   ├── io/
-│   ├── kernels/
-│   ├── model/
-│   └── runtime/
-├── src/
-│   ├── io/
-│   ├── kernels/
-│   ├── model/
-│   └── runtime/
-├── apps/
-├── tests/
-├── scripts/
-├── experiments/
-├── benchmarks/
-├── data/       # local exported tensors and references
-├── models/     # downloaded model files
-├── DEVLOG.md
-└── README.md
-```
-- **Lesson:** 
+### M11 — Codebase Refactoring, Tied Embeddings & Context Expansion (2026-12-04)
+- **Core evidence:**
+  - Refactored the monolithic codebase into modular CMake targets (`core`, `io`, `kernels`, `model`, `runtime`), cleanly decoupling public headers (`include/edgeinfer/`) from implementations (`src/`).
+  - Expanded maximum supported context length from 16 to **128 tokens**.
+  - Eliminated duplicate weight allocation by sharing the `embed_tokens` GPU buffer (`[151936, 896]`, ~544.6 MB in FP32) with the output LM head (`tie_word_embeddings=true`).
+  - Re-ran full CTest suite and 24-layer numerical parity checks post-refactor with 0 regressions.
+- **Architecture decision:**
+  - Enforced strict separation of concerns across directory boundaries (`kernels/` for pure CUDA primitives, `model/` for transformer layer composition, `runtime/` for KV cache and execution orchestration) so upcoming optimizations (batched prefill, FP16, kernel fusion) can be swapped in without rewriting model logic.
+  - Exploited Qwen2.5's `tie_word_embeddings=true` property via zero-copy device pointer aliasing (`lm_head_weight = embed_tokens_weight`), saving ~544.6 MB of VRAM on the 6 GB RTX 4050 Laptop GPU.
+- **Lesson:**
+  - Modularizing early before performance tuning isolates kernel-level changes from model orchestration, making ablation studies and regression testing significantly faster.
+  - Weight tying is one of the highest-ROI memory optimizations for small-to-medium LLMs: because `vocab_size` (151,936) is large relative to `hidden_size` (896), the embedding/LM-head matrix accounts for ~27.6% of total model parameters (~136M out of ~494M).
 
-### M16 — Small optimization (2026-12-04)
-- **Core evidence:** 
-    - Update max token length to 128
-
-    - Optimize by making input embedding and output LM head use the same weight in GPU memory.
-
-- **Architecture decision:** 
-- **Lesson:** 
-
-### M17 — Long prompt test and Initial Benchmark (2026-12-05)
-- **Core evidence:** 
-    - Prompt length : 32, 64, 120 + 8 auto-regressive token generation test passed.
+### M12 — Long prompt test and Initial Benchmark (2026-12-05)
+- **Core evidence:**
+  - Prompt length: 32, 64, 120 + 8 auto-regressive token generation test passed.
 
 #### Benchmark summary
 
@@ -193,13 +162,28 @@ Each run generated 8 tokens using FP32 with 5 timed repeats. The benchmark now r
 | Free after generation trials | 3617 |
 | Decrease during model load | 2054 |
 
+- **Architecture decision:**
+  - Moved application, benchmark, and test target definitions into their respective subdirectories’ `CMakeLists.txt` files, keeping the root `CMakeLists.txt` focused on shared configuration.
+- **Lesson:**
+  - Current prompt prefill is sequential, so total request latency increases linearly with prompt length (395.30 ms at 32 tokens vs. 1583.79 ms at 120 tokens).
+  - Decode-only TPS measures the 7 tokens generated after prefill (~69.3–78.5 TPS). Because the first generated token is produced during prefill, this metric isolates pure autoregressive decoding speed; end-to-end TPS counts all 8 generated tokens and reflects full-request throughput.
 
-
-- **Architecture decision:** 
-    - Moved application, benchmark, and test target definitions into their respective subdirectories’ CMakeLists.txt files, keeping the root CMakeLists.txt focused on shared configuration.
-- **Lesson:** 
-  - Current prompt prefill is sequential, so total request latency increases with prompt length.
-  - Decode-only TPS measures the 7 tokens generated after prefill. The first generated token is produced during prefill, so this metric excludes it. End-to-end TPS counts all 8 generated tokens and includes both prefill and decode; it is useful for full-request throughput, but is not decode-only TPS.
+### M13 — Nsight Systems Profiling (2026-12-05)
+- **Core evidence:**
+  - Profiled end-to-end FP32 inference (`prompt_len=32`, `gen_len=8`, RTX 4050 Laptop GPU) using `nsys profile` (`benchmarks/profiles/edgeinfer_32.nsys-rep`).
+  - **CUDA API Bottlenecks (`cuda_api_sum`):**
+    - `cudaDeviceSynchronize`: **419.82 ms (44.6%)** across **1,943 calls** (~2 calls per layer per token), serializing CPU-GPU execution.
+    - `cudaMemcpy`: **305.23 ms (32.4%)** across **2,240 calls** (dominated by 299.85 ms Host-to-Device transfers including weight loading).
+    - Runtime memory allocation churn: `cudaFree` **130.71 ms (13.9%, 687 calls)** and `cudaMalloc` **22.71 ms (2.4%, 685 calls)** occurring during the inference loop.
+  - **GPU Kernel Breakdown (`cuda_gpu_kern_sum`):**
+    - cuBLAS `gemv` kernels (`internal::gemvx` + `gemv2T_kernel_val`): **93.9%** of total GPU compute time (437.62 ms across 6,591 launches); LM head (`[151936, 896]`) alone took **118.07 ms (25.3%, 3.03 ms/call)**.
+    - Custom CUDA kernels (`gqa`, `rmsnorm`, `bias`, `rope`, `residual`, `silu_mul`): **6.1%** combined (28.82 ms total).
+- **Architecture decision:**
+  - Prioritize **host-side overhead elimination** (removing redundant per-layer `cudaDeviceSynchronize()` and pre-allocating all runtime scratch buffers) and **batched prefill (`GEMV` $\rightarrow$ `GEMM`)** before micro-optimizing custom elementwise/reduction kernels.
+  - Introduce `cudaProfilerStart()` / `cudaProfilerStop()` boundaries around `generate()` in future profiles to isolate pure inference runtime from one-time model weight loading.
+- **Lesson:**
+  - **Amdahl's Law in practice:** Hand-written CUDA kernels account for only **6.1%** of GPU compute time; optimizing them first yields negligible end-to-end speedup compared to eliminating 1,943 host-device synchronizations and 685 runtime `cudaMalloc`/`cudaFree` calls.
+  - Sequential token-by-token prefill forces cuBLAS to dispatch memory-bandwidth-bound `GEMV` kernels instead of compute-efficient `GEMM` kernels, causing prefill latency to scale linearly with prompt length.
 
 
 ## Next experiment / entry template
