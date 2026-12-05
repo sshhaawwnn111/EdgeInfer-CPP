@@ -91,7 +91,7 @@ int main(int argc, char** argv) {
         if (max_new_tokens <= 0 ||
             prompt_ids.size() + 
                 static_cast<std::size_t>(max_new_tokens) >
-                edgeinfer::InferenceEngine::DEFAULT_CONTEXT) {
+                edgeinfer::InferenceEngine::MAX_CONTEXT) {
             throw std::invalid_argument(
                 "Prompt + generated tokens must fit "
                 "within 128 tokens");

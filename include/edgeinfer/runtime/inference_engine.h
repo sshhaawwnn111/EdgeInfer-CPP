@@ -18,7 +18,7 @@ namespace edgeinfer {
 class InferenceEngine {
 public:
     static constexpr int VOCAB_SIZE = 151936;
-    static constexpr int DEFAULT_CONTEXT = 128;
+    static constexpr int MAX_CONTEXT = 128;
 
     InferenceEngine(
         const std::filesystem::path& layers_root,

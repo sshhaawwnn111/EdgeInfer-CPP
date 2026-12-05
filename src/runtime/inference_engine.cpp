@@ -25,7 +25,7 @@ namespace {
 constexpr int H = 896;
 constexpr int V = InferenceEngine::VOCAB_SIZE;
 constexpr int NUM_LAYERS = 24;
-constexpr int CONTEXT = InferenceEngine::DEFAULT_CONTEXT;
+constexpr int CONTEXT = InferenceEngine::MAX_CONTEXT;
 
 std::vector<fs::path> find_layers(
     const fs::path& root
