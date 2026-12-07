@@ -3,6 +3,10 @@
 #include "edgeinfer/runtime/inference_engine.h"
 #include "edgeinfer/io/tensor_loader.h"
 
+#ifdef EDGEINFER_NSYS_CAPTURE
+#include <cuda_profiler_api.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <exception>
@@ -111,6 +115,10 @@ int main(int argc, char** argv) {
         decode_timings.reserve(repeats);
         end_to_end_timings.reserve(repeats);
 
+#ifdef EDGEINFER_NSYS_CAPTURE
+        CUDA_CHECK(cudaProfilerStart());
+#endif
+
         for (int trial = 0; trial < repeats; ++trial) {
             CUDA_CHECK(cudaDeviceSynchronize());
 
@@ -152,6 +160,11 @@ int main(int argc, char** argv) {
                       << end_to_end_duration
                       << " ms end-to-end PASS\n";
         }
+
+#ifdef EDGEINFER_NSYS_CAPTURE
+        CUDA_CHECK(cudaDeviceSynchronize());
+        CUDA_CHECK(cudaProfilerStop());
+#endif
 
         const auto after_runs = get_gpu_memory();
 

@@ -171,19 +171,100 @@ Each run generated 8 tokens using FP32 with 5 timed repeats. The benchmark now r
 ### M13 — Nsight Systems Profiling (2026-12-05)
 - **Core evidence:**
   - Profiled end-to-end FP32 inference (`prompt_len=32`, `gen_len=8`, RTX 4050 Laptop GPU) using `nsys profile` (`benchmarks/profiles/edgeinfer_32.nsys-rep`).
+  - **Execution Breakdown (39 total Decoder Forwards = 32 prompt + 7 decode steps):**
+    - Each forward executes 24 Decoder layers, 192 cuBLAS GEMVs, 434 CUDA kernel launches, and ~49.8 `cudaDeviceSynchronize()` calls.
   - **CUDA API Bottlenecks (`cuda_api_sum`):**
     - `cudaDeviceSynchronize`: **419.82 ms (44.6%)** across **1,943 calls** (~2 calls per layer per token), serializing CPU-GPU execution.
     - `cudaMemcpy`: **305.23 ms (32.4%)** across **2,240 calls** (dominated by 299.85 ms Host-to-Device transfers including weight loading).
     - Runtime memory allocation churn: `cudaFree` **130.71 ms (13.9%, 687 calls)** and `cudaMalloc` **22.71 ms (2.4%, 685 calls)** occurring during the inference loop.
   - **GPU Kernel Breakdown (`cuda_gpu_kern_sum`):**
-    - cuBLAS `gemv` kernels (`internal::gemvx` + `gemv2T_kernel_val`): **93.9%** of total GPU compute time (437.62 ms across 6,591 launches); LM head (`[151936, 896]`) alone took **118.07 ms (25.3%, 3.03 ms/call)**.
+    - cuBLAS `gemv` kernels (`internal::gemvx` + `gemv2T_kernel_val`): **93.9%** of total GPU compute time (437.62 ms across 6,591 launches); the LM head (`[151936, 896]`) runs 39 times at **3.03 ms/call**, taking **118.07 ms (25.3%)** alone.
     - Custom CUDA kernels (`gqa`, `rmsnorm`, `bias`, `rope`, `residual`, `silu_mul`): **6.1%** combined (28.82 ms total).
 - **Architecture decision:**
-  - Prioritize **host-side overhead elimination** (removing redundant per-layer `cudaDeviceSynchronize()` and pre-allocating all runtime scratch buffers) and **batched prefill (`GEMV` $\rightarrow$ `GEMM`)** before micro-optimizing custom elementwise/reduction kernels.
-  - Introduce `cudaProfilerStart()` / `cudaProfilerStop()` boundaries around `generate()` in future profiles to isolate pure inference runtime from one-time model weight loading.
+  - Established a hardware-level profiling baseline using Nsight Systems (`cuda_api_sum`, `cuda_gpu_kern_sum`, `cuda_gpu_mem_time_sum`) to guide optimization priorities strictly by measured bottleneck share rather than intuition.
+  - Planned to add `cudaProfilerStart()` / `cudaProfilerStop()` boundaries around `generate()` in future profiles to isolate pure inference runtime from one-time model weight loading.
 - **Lesson:**
-  - **Amdahl's Law in practice:** Hand-written CUDA kernels account for only **6.1%** of GPU compute time; optimizing them first yields negligible end-to-end speedup compared to eliminating 1,943 host-device synchronizations and 685 runtime `cudaMalloc`/`cudaFree` calls.
-  - Sequential token-by-token prefill forces cuBLAS to dispatch memory-bandwidth-bound `GEMV` kernels instead of compute-efficient `GEMM` kernels, causing prefill latency to scale linearly with prompt length.
+  - **Amdahl's Law in practice:** Hand-written CUDA kernels account for only **6.1%** of GPU compute time; micro-optimizing them first would yield negligible end-to-end speedup compared to eliminating 1,943 host-device synchronizations and 685 runtime `cudaMalloc`/`cudaFree` calls.
+  - **Redundant LM Head projections during prefill:** Sequential prefill currently computes full 151,936-vocab logits for all 32 prompt tokens, even though only the final prompt token selects the first generated token. Skipping the first 31 LM head GEMVs and host-side argmaxes is an immediate, low-risk optimization (~94 ms saved on a 32-token prompt).
+  - **Batched Prefill (`GEMV` $\rightarrow$ `GEMM`) is the primary compute bottleneck:** Processing prompt tokens one-by-one forces cuBLAS to dispatch memory-bandwidth-bound `GEMV` kernels instead of compute-efficient `GEMM` kernels, causing prefill latency to scale linearly with prompt length.
+  - **Nsight Systems report import workaround:** `nsys profile` successfully collected the trace as `.qdstrm`, but automatic conversion failed with `The importer binary and its dependencies were not found`. Both Nsight Systems and Nsight Compute `QdstrmImporter` binaries were installed, so an importer path/version conflict was suspected. Running the Nsight Systems importer explicitly converted the trace successfully:
+    ```bash
+    /usr/lib/nsight-systems/host-linux-x64/QdstrmImporter \
+        benchmarks/profiles/edgeinfer_32.qdstrm
+    ```
+
+### M14 — Optimize: Remove LM head pass for sequential prefill (2026-12-05)
+#### Benchmark summary
+
+Each run generated 8 tokens using FP32 with 5 timed repeats. The benchmark reports prefill/first-token latency, decode-only latency, and full end-to-end latency separately.
+
+| Prompt tokens | Model load (ms) | Median prefill + first-token (ms) | Mean decode, 7 tokens (ms) | Median decode (ms) | P95 decode (ms) | Decode-only TPS |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 906.252 | 291.559 | 88.832 | 88.847 | 89.256 | 78.788 |
+| 64 | 861.626 | 590.014 | 93.323 | 93.368 | 93.850 | 74.972 |
+| 120 | 901.838 | 1145.916 | 100.910 | 100.872 | 101.231 | 69.395 |
+
+| Prompt tokens | Mean end-to-end (ms) | Median end-to-end (ms) | P95 end-to-end (ms) | End-to-end TPS |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 380.137 | 380.056 | 381.852 | 21.050 |
+| 64 | 683.172 | 683.633 | 683.871 | 11.702 |
+| 120 | 1247.281 | 1246.799 | 1251.407 | 6.416 |
+
+| GPU memory measurement | MiB |
+| --- | ---: |
+| Free before model load | 5671 |
+| Free after model load | 3617 |
+| Free after generation trials | 3617 |
+| Decrease during model load | 2054 |
+
+- **Core evidence:**
+  - Ran `./build/benchmarks/benchmark_generate` with prompt lengths 32, 64, and 120, 8 generated tokens, and 5 repeats per length. All **15/15 trials passed correctness**.
+
+
+- **Architecture decision:**
+  - During sequential prefill, run the final RMSNorm and LM Head only for the last prompt token; skip both and the CPU argmax for earlier prompt tokens. Continue computing logits for every generated token.
+
+- **Lesson:**
+  - Compared with M12, median prefill + first-token latency fell by **26.2%** (32 tokens), **27.5%** (64), and **27.6%** (120), while mean decode latency stayed similar. Avoiding 31 unnecessary LM Head projections per request directly improves prefill and end-to-end latency without changing generated-token decoding.
+
+
+### M14 — Skip Redundant Prefill LM Head & Isolate Inference Profiling (2026-12-05 to 12-07)
+#### Benchmark summary
+
+Each run generated 8 tokens using FP32 with 5 timed repeats. The benchmark reports prefill/first-token latency, decode-only latency, and full end-to-end latency separately.
+
+| Prompt tokens | Model load (ms) | Median prefill + first-token (ms) | Mean decode, 7 tokens (ms) | Median decode (ms) | P95 decode (ms) | Decode-only TPS |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 906.252 | 291.559 | 88.832 | 88.847 | 89.256 | 78.788 |
+| 64 | 861.626 | 590.014 | 93.323 | 93.368 | 93.850 | 74.972 |
+| 120 | 901.838 | 1145.916 | 100.910 | 100.872 | 101.231 | 69.395 |
+
+| Prompt tokens | Mean end-to-end (ms) | Median end-to-end (ms) | P95 end-to-end (ms) | End-to-end TPS |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 380.137 | 380.056 | 381.852 | 21.050 |
+| 64 | 683.172 | 683.633 | 683.871 | 11.702 |
+| 120 | 1247.281 | 1246.799 | 1251.407 | 6.416 |
+
+| GPU memory measurement | MiB |
+| --- | ---: |
+| Free before model load | 5671 |
+| Free after model load | 3617 |
+| Free after generation trials | 3617 |
+| Decrease during model load | 2054 |
+
+- **Core evidence:**
+  - **Benchmark (`benchmark_generate`, FP32, 8 generated tokens, 5 repeats, 15/15 PASS):**
+
+
+  - **Nsight Systems (`prompt_len=32`, isolated inference capture):**
+    - LM Head (`gemv2T_kernel_val`) dropped from **39 $\rightarrow$ 8 launches** (`118.07 ms -> 23.44 ms`); runtime `cudaMalloc`/`cudaFree` confirmed at **0 calls**.
+    - Remaining bottleneck: `cudaDeviceSynchronize` accounts for **84.4% (315.87 ms, 1,907 calls)** of CUDA API time.
+- **Architecture decision:**
+  - Executed final RMSNorm, LM Head projection, and CPU `argmax` only on the final prompt token during prefill while updating KV caches for all tokens.
+  - Added conditional `cudaProfilerStart()` / `cudaProfilerStop()` markers (`-DEDGEINFER_NSYS_CAPTURE=ON`) to isolate pure inference runtime from model loading.
+- **Lesson:**
+  - Eliminating non-final prefill logits cut prefill latency by **~27%** across all prompt lengths with zero accuracy loss.
+  - With runtime allocations eliminated, per-layer `cudaDeviceSynchronize()` calls are now the primary host-side bottleneck to remove next.
 
 
 ## Next experiment / entry template

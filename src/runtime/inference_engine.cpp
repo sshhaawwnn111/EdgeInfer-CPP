@@ -96,7 +96,7 @@ public:
         head_handle_.set_stream(nullptr);
     }
 
-    int consume(int token_id) {
+    int consume(int token_id, bool compute_logits) {
         if (token_id < 0 || token_id >= V) {
             throw std::out_of_range("Invalid token ID");
         }
@@ -115,6 +115,10 @@ public:
         model_.forward(
             embedding,
             decoder_output_.as<float>());
+
+        if (!compute_logits) {
+            return -1;
+        }
 
         // 3. Final RMSNorm.
         rmsnorm_fp32(
@@ -204,8 +208,14 @@ public:
                     std::chrono::steady_clock::now();
             }
 
-            for (int id : prompt) {
-                next_id = consume(id);
+            for (std::size_t i = 0; i < prompt.size(); ++i) {
+                const bool is_last_prompt_token =
+                    (i + 1 == prompt.size());
+
+                next_id = consume(
+                    prompt[i],
+                    is_last_prompt_token
+                );
             }
 
             result.push_back(next_id);
@@ -223,10 +233,8 @@ public:
             }
 
             // Feed back the actual generated tokens.
-            for (int step = 1;
-                 step < max_new_tokens;
-                 ++step) {
-                next_id = consume(result.back());
+            for (int step = 1; step < max_new_tokens; ++step) {
+                next_id = consume(result.back(), true);
                 result.push_back(next_id);
             }
 
