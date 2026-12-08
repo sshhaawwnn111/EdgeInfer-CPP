@@ -74,9 +74,13 @@ class InferenceEngine::Impl {
 public:
     Impl(
         const fs::path& layers_root,
-        const fs::path& head_dir
+        const fs::path& head_dir,
+        int max_prefill_tokens
     )
-        : model_(find_layers(layers_root), CONTEXT),
+        : model_(
+              find_layers(layers_root),
+              CONTEXT,
+              max_prefill_tokens),
           final_norm_(upload(
               io::TensorLoader::read_fp32(
                   head_dir / "final_norm.bin", H))),
@@ -84,6 +88,12 @@ public:
               io::TensorLoader::read_fp32(
                   head_dir / "embedding.bin",
                   static_cast<std::size_t>(V) * H))),
+          prompt_embeddings_(
+              static_cast<std::size_t>(CONTEXT) * H *
+              sizeof(float)),
+          prompt_hidden_(
+              static_cast<std::size_t>(CONTEXT) * H *
+              sizeof(float)),
           decoder_output_(H * sizeof(float)),
           normalized_(H * sizeof(float)),
           logits_gpu_(
@@ -96,38 +106,18 @@ public:
         head_handle_.set_stream(nullptr);
     }
 
-    int consume(int token_id, bool compute_logits) {
-        if (token_id < 0 || token_id >= V) {
-            throw std::out_of_range("Invalid token ID");
+    int compute_logits(const float* hidden) {
+        if (!hidden) {
+            throw std::invalid_argument(
+                "Null hidden state");
         }
 
-        if (model_.cache_length() >= CONTEXT) {
-            throw std::out_of_range(
-                "Maximum context length reached");
-        }
-
-        // 1. Select the token's row from the GPU embedding table.
-        const float* embedding =
-            embedding_gpu_.as<float>() +
-            static_cast<std::size_t>(token_id) * H;
-
-        // 2. 24-layer Decoder.
-        model_.forward(
-            embedding,
-            decoder_output_.as<float>());
-
-        if (!compute_logits) {
-            return -1;
-        }
-
-        // 3. Final RMSNorm.
         rmsnorm_fp32(
-            decoder_output_.as<float>(),
+            hidden,
             final_norm_.as<float>(),
             normalized_.as<float>(),
             H, 1e-6f);
 
-        // 4. Tied LM Head.
         linear_fp32(
             head_handle_.get(),
             normalized_.as<float>(),
@@ -137,7 +127,6 @@ public:
 
         CUDA_CHECK(cudaDeviceSynchronize());
 
-        // 5. Copy logits and perform CPU argmax.
         logits_gpu_.copy_to_host(
             logits_host_.data(),
             static_cast<std::size_t>(V) *
@@ -155,6 +144,27 @@ public:
                 logits_host_.begin(),
                 logits_host_.end()
             ) - logits_host_.begin());
+    }
+
+    int consume(int token_id) {
+        if (token_id < 0 || token_id >= V) {
+            throw std::out_of_range("Invalid token ID");
+        }
+
+        if (model_.cache_length() >= CONTEXT) {
+            throw std::out_of_range(
+                "Maximum context length reached");
+        }
+
+        const float* embedding =
+            embedding_gpu_.as<float>() +
+            static_cast<std::size_t>(token_id) * H;
+
+        model_.forward(
+            embedding,
+            decoder_output_.as<float>());
+
+        return compute_logits(decoder_output_.as<float>());
     }
 
     std::vector<int> generate(
@@ -201,7 +211,6 @@ public:
         try {
             int next_id = -1;
 
-            // Sequential prompt prefill.
             std::chrono::steady_clock::time_point prefill_start;
             if (timings) {
                 prefill_start =
@@ -209,14 +218,30 @@ public:
             }
 
             for (std::size_t i = 0; i < prompt.size(); ++i) {
-                const bool is_last_prompt_token =
-                    (i + 1 == prompt.size());
+                const float* embedding =
+                    embedding_gpu_.as<float>() +
+                    static_cast<std::size_t>(prompt[i]) * H;
+                float* destination =
+                    prompt_embeddings_.as<float>() + i * H;
 
-                next_id = consume(
-                    prompt[i],
-                    is_last_prompt_token
-                );
+                CUDA_CHECK(cudaMemcpy(
+                    destination,
+                    embedding,
+                    H * sizeof(float),
+                    cudaMemcpyDeviceToDevice));
             }
+
+            const int prompt_tokens =
+                static_cast<int>(prompt.size());
+            model_.prefill(
+                prompt_embeddings_.as<float>(),
+                prompt_hidden_.as<float>(),
+                prompt_tokens);
+
+            const float* final_prompt_hidden =
+                prompt_hidden_.as<float>() +
+                static_cast<std::size_t>(prompt_tokens - 1) * H;
+            next_id = compute_logits(final_prompt_hidden);
 
             result.push_back(next_id);
 
@@ -234,7 +259,7 @@ public:
 
             // Feed back the actual generated tokens.
             for (int step = 1; step < max_new_tokens; ++step) {
-                next_id = consume(result.back(), true);
+                next_id = consume(result.back());
                 result.push_back(next_id);
             }
 
@@ -280,6 +305,9 @@ private:
     // GPU table is used for embedding lookup and the tied LM Head.
     CudaBuffer embedding_gpu_;
 
+    CudaBuffer prompt_embeddings_;
+    CudaBuffer prompt_hidden_;
+
     CudaBuffer decoder_output_;
     CudaBuffer normalized_;
     CudaBuffer logits_gpu_;
@@ -289,10 +317,11 @@ private:
 
 InferenceEngine::InferenceEngine(
     const fs::path& layers_root,
-    const fs::path& model_head_dir
+    const fs::path& model_head_dir,
+    int max_prefill_tokens
 )
     : impl_(std::make_unique<Impl>(
-          layers_root, model_head_dir))
+          layers_root, model_head_dir, max_prefill_tokens))
 {
 }
 

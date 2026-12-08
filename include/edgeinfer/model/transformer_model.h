@@ -23,6 +23,13 @@ public:
         const std::vector<std::filesystem::path>& directories,
         int max_tokens = 16);
 
+    // max_tokens is the KV context capacity; max_prefill_tokens is the
+    // per-call prefill limit and temporary activation capacity.
+    TransformerModel(
+        const std::vector<std::filesystem::path>& directories,
+        int max_tokens,
+        int max_prefill_tokens);
+
     ~TransformerModel();
 
     TransformerModel(const TransformerModel&) = delete;
@@ -32,6 +39,14 @@ public:
     // input and output must not alias.
     // Sequential single-token execution, default CUDA stream.
     void forward(const float* input, float* output);
+
+    // input/output: device FP32 [tokens, H].
+    // Automatically processes the prompt in configured-size chunks.
+    // input and output must not alias.
+    void prefill(
+        const float* input,
+        float* output,
+        int tokens);
 
     void reset();
 
@@ -51,11 +66,11 @@ private:
 
     std::vector<std::unique_ptr<LayerState>> layers_;
 
+    int max_tokens_ = 16;
+    int max_prefill_tokens_ = 16;
+
     CudaBuffer buffer_a_;
     CudaBuffer buffer_b_;
-
-    // Current implementation's GQA context limit.
-    int max_tokens_ = 16;
 };
 
 } // namespace edgeinfer

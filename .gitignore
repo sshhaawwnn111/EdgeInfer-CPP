@@ -5,7 +5,10 @@ build/
 *.ptx
 *.cubin
 *.log
-benchmarks/profiles/
+benchmarks/profiles/*
+!benchmarks/profiles/images/
+benchmarks/profiles/images/*
+!benchmarks/profiles/images/*.png
 
 
 # 2. Python 虛擬環境與快取

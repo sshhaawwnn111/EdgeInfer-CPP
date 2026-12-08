@@ -112,10 +112,10 @@ int main(int argc, char** argv) {
         const fs::path dir1(argv[2]);
         const fs::path reference(argv[3]);
 
-        // General-purpose model, currently configured
-        // with two layers for regression testing.
+        // Two layers and a small prefill chunk exercise
+        // automatic chunking across a multi-token prompt.
         edgeinfer::TransformerModel model(
-            {dir0, dir1}, 16);
+            {dir0, dir1}, 16, 2);
 
         CudaBuffer dx(H * sizeof(float));
         CudaBuffer dy(H * sizeof(float));
@@ -208,6 +208,69 @@ int main(int argc, char** argv) {
         std::cout << "Reset and reuse: "
                   << (reuse_ok ? "PASS" : "FAIL")
                   << "\n";
+
+        model.reset();
+
+        constexpr int prefill_tokens = 5;
+        std::vector<float> batch_input(
+            prefill_tokens * H);
+        std::vector<float> batch_output(
+            prefill_tokens * H);
+
+        for (int pos = 0; pos < prefill_tokens; ++pos) {
+            const auto token_input = read_tensor(
+                dir0 /
+                    ("input_" + std::to_string(pos) + ".bin"));
+            std::copy(
+                token_input.begin(),
+                token_input.end(),
+                batch_input.begin() + pos * H);
+        }
+
+        CudaBuffer dbatch_input(
+            batch_input.size() * sizeof(float));
+        CudaBuffer dbatch_output(
+            batch_output.size() * sizeof(float));
+        dbatch_input.copy_from_host(
+            batch_input.data(), dbatch_input.size_bytes());
+
+        model.prefill(
+            dbatch_input.as<float>(),
+            dbatch_output.as<float>(),
+            prefill_tokens);
+
+        dbatch_output.copy_to_host(
+            batch_output.data(), dbatch_output.size_bytes());
+
+        bool prefill_ok =
+            model.cache_lengths_equal(prefill_tokens);
+        for (int pos = 0; pos < prefill_tokens; ++pos) {
+            const auto expected = read_tensor(
+                reference /
+                    ("output_" + std::to_string(pos) + ".bin"));
+            std::vector<float> actual(H);
+            std::copy_n(
+                batch_output.begin() + pos * H,
+                H,
+                actual.begin());
+
+            const Metrics m = compare(expected, actual);
+            const bool token_ok =
+                m.failures == 0 && m.nonfinite == 0;
+            prefill_ok &= token_ok;
+
+            std::cout
+                << "Chunked prefill position " << pos
+                << " max_abs=" << m.max_abs
+                << " failures=" << m.failures
+                << " nonfinite=" << m.nonfinite
+                << (token_ok ? " PASS" : " FAIL")
+                << "\n";
+        }
+
+        all_pass &= prefill_ok;
+        std::cout << "Automatic chunked prefill: "
+                  << (prefill_ok ? "PASS" : "FAIL") << "\n";
 
         std::cout << "\nFinal result: "
                   << (all_pass ? "ALL PASS" : "FAIL")

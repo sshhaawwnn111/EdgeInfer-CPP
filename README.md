@@ -2,7 +2,7 @@
 
 **A correctness-first C++17/CUDA inference runtime for Qwen2.5, validated end-to-end against Hugging Face in FP32.**
 
-> **目前狀態（2026-12-03）：** 已完成 Qwen2.5-0.5B-Instruct 的 24 層 FP32 前向推論，包括 per-layer KV Cache、Final RMSNorm 與 tied embedding / LM Head。對照 Hugging Face FP32，5/5 Token 位置的全詞彙 logits 通過嚴格混合絕對／相對誤差檢查，Greedy Argmax 全部一致；KV Cache reset 測試通過。**尚未完成**文字生成迴圈、長 Context 支援或 FP16/INT4 最佳化。
+> **目前狀態（2026-12-07）：** 已完成 Qwen2.5-0.5B-Instruct 的 24 層 FP32 前向推論，包括 per-layer KV Cache、Final RMSNorm、tied embedding / LM Head 與 greedy generation。Prompt prefill 已加入可設定 chunk size 的批次路徑；新的批次 prefill 回歸測試尚待執行。Context 仍有限制，且尚未支援 FP16/INT4 最佳化。
 >
 > 
 > **Status:** Experimental / educational systems project, **not** a production-ready LLM serving engine.
@@ -47,7 +47,7 @@ Input hidden state [896] (one token, sequential decode)
                Output hidden [896]
 ```
 
-Runtime 依序執行 24 個 Decoder Blocks，之後套用 Final RMSNorm 與 tied embedding / LM Head，輸出完整詞彙 logits。執行流程仍為**逐 Token Decode**；不支援批次 Prefill。
+Runtime 對 prompt embeddings 依設定的 chunk size 批次執行 24 個 Decoder Blocks，並對最後一個 prompt token 計算 logits；後續生成仍為**逐 Token Decode**。目前不支援多 request continuous batching。
 
 ## Model configuration / 目標模型
 
@@ -62,7 +62,8 @@ Runtime 依序執行 24 個 Decoder Blocks，之後套用 Final RMSNorm 與 tied
 | RMSNorm epsilon | `1e-6` |
 | RoPE theta | `1,000,000` |
 | Current runtime data type | FP32 |
-| Current context limit | **16 tokens** |
+| Current context limit | **128 tokens** |
+| Default prompt prefill chunk | **16 tokens** |
 
 第 0 層已支援 Q/K/V Projection Bias；Output Projection 與 MLP Projection 不使用 Bias。24 層均已接入 FP32 前向執行路徑。
 
@@ -72,13 +73,13 @@ Runtime 依序執行 24 個 Decoder Blocks，之後套用 Final RMSNorm 與 tied
 |---|---|---|
 | `CudaBuffer` | Move-only RAII GPU memory management | Buffer move / copy tests PASS |
 | `KVCache` | Preallocated, contiguous, FP32 single-layer K/V; append / reset | Prefill-like append, decode, capacity, reset PASS |
-| RMSNorm | FP32 CUDA reduction | CPU/GPU max abs `2.38419e-07` (Transformer ops test) |
+| RMSNorm | FP32 CUDA reduction, single-token and batched rows | Single-token test PASS; batched prefill regression pending |
 | RoPE | Qwen-style split-half rotation | 18/18 targeted Q/K cases PASS |
-| GQA | Causal single-token attention with shared-memory reduction | Standalone and integration tests PASS |
+| GQA | Causal single-token decode and multi-token prefill | Decode tests PASS; batched prefill regression pending |
 | Linear | cuBLAS SGEMM, `Y = X Wᵀ`, row-major API | 3 shapes PASS |
 | Elementwise ops | Q/K/V bias add, SiLU × Up, residual add | 4/4 operators PASS |
-| Attention layer | Q/K/V Linear + Bias → RoPE → KV Cache → GQA → Output Linear | 5 positions + reset PASS |
-| Decoder layer | Attention + two RMSNorms + MLP + residuals | 5 positions + reset/reuse PASS |
+| Attention layer | Q/K/V Linear + broadcast Bias + batched RoPE/GQA + KV Cache | Decode tests PASS; chunked prefill regression pending |
+| Decoder layer | Attention + batched RMSNorm/MLP/residual path | Single-token test PASS; batched prefill regression pending |
 | Weight loader validation | Flat little-endian FP32 `.bin` + expected shape/byte count | 12 weights + 5 embeddings round-trip PASS |
 | Real-weight Layer 0 | Qwen2.5-0.5B Layer 0 weights vs **custom PyTorch FP32** | 5/5 positions PASS |
 | Full Qwen2.5-0.5B forward | 24 Decoder layers + per-layer KV Cache + Final RMSNorm + tied embedding / LM Head | 5 token positions vs Hugging Face FP32; argmax matched, strict mixed tolerance PASS |
@@ -242,9 +243,9 @@ ctest --test-dir build --output-on-failure
 - **Correctness before performance：** 先使用 FP32、CPU/PyTorch Reference 與 CTest 穩定數值行為，再追求低精度與融合最佳化。
 - **Row-major cuBLAS mapping：** 透過 SGEMM 的轉置旗標與維度安排，避免為 `Y = XWᵀ` 額外建立矩陣轉置 Buffer；**這不代表整體推論零拷貝**。
 - **Persistent GPU buffers：** `CudaBuffer` 與 per-layer KV Cache 重用裝置記憶體；仍有同步、複製與 cuBLAS 開銷。
-- **Single-token decode only：** 尚未實作真正的 Batch Prefill、Continuous Batching 或 Paged Attention。
-- **Limited context：** 目前每個序列最多支援 **16 tokens**，無法處理一般長 Prompt。
-- **Generation scope：** 已輸出完整詞彙 logits，但尚未完成 Tokenizer 整合與 Autoregressive Text Generation 迴圈。
+- **Chunked prompt prefill：** Prompt 會以可設定的 chunk size 批次處理；預設每段 16 tokens。生成階段仍逐 token decode，尚無 Continuous Batching 或 Paged Attention。
+- **Limited context：** 目前每個序列最多支援 **128 tokens**，無法處理一般長 Prompt。
+- **Generation scope：** 已支援 token-ID 輸入的 greedy autoregressive generation；尚未整合 Tokenizer。
 - **Precision scope：** 完整模型目前驗證精度為 FP32；尚無 FP16、BF16 或 INT4 最佳化。
 - **No measured end-to-end speedup：** 尚無正式的 TTFT、TPOT、tokens/sec、Peak VRAM、PyTorch/vLLM 公平對照，不應寫出「提升 X%」之類結論。
 
@@ -257,7 +258,7 @@ ctest --test-dir build --output-on-failure
 - [x] 真實 Layer 0 與自訂 PyTorch Reference 比對（5/5 PASS）
 - [x] **完整 24 層 FP32 前向與 Hugging Face 比對（5 個 Token 位置）**
 - [ ] 將現有 16-token GQA 擴展至實際可用 Context
-- [ ] 支援真正的 Batched Prefill、合理的 Stream/Workspace 管理
+- [ ] 驗證 chunked Batched Prefill，並量測 Stream/Workspace 與效能
 - [x] 串接 24 層 Decoder、Final RMSNorm、Tied Embedding / LM Head
 - [ ] Tokenizer 與 Autoregressive Text Generation 迴圈
 - [ ] 測量 End-to-end Latency、Throughput、Peak VRAM

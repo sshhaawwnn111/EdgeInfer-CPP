@@ -9,7 +9,7 @@
 namespace edgeinfer {
 
 // Qwen2.5-0.5B dimensions.
-// Single-token FP32 attention with Q/K/V projection biases.
+// FP32 attention with single-token decode and batched prefill.
 class AttentionLayer {
 public:
     static constexpr int HIDDEN = 896;
@@ -29,6 +29,19 @@ public:
         const float* bv,
         int max_tokens = 16);
 
+    // max_prefill_tokens limits per-call prefill size and scratch storage.
+    AttentionLayer(
+        cublasHandle_t handle,
+        const float* wq,
+        const float* wk,
+        const float* wv,
+        const float* wo,
+        const float* bq,
+        const float* bk,
+        const float* bv,
+        int max_tokens,
+        int max_prefill_tokens);
+
     AttentionLayer(const AttentionLayer&) = delete;
     AttentionLayer& operator=(const AttentionLayer&) = delete;
 
@@ -37,6 +50,14 @@ public:
     //
     // Uses default CUDA stream.
     void forward(const float* x, float* output);
+
+    // x/output: device FP32 [tokens, 896].
+    // Prefills multiple consecutive tokens in one call.
+    void prefill(
+        const float* x,
+        float* output,
+        int tokens
+    );
 
     void reset();
 
@@ -53,6 +74,7 @@ private:
     const float* bk_;
     const float* bv_;
 
+    int max_prefill_tokens_;
     KVCache cache_;
 
     // Persistent activation buffers.

@@ -18,21 +18,23 @@ struct GenerationResult {
 };
 
 // Qwen2.5-0.5B FP32 inference engine.
-// Single sequence, greedy decoding.
+// Single-sequence, greedy decoding with chunked prompt prefill.
 //
 // Current limitations:
 // - 24 decoder layers
 // - Maximum context length: 128
-// - Sequential single-token execution
+// - Generated tokens are decoded one at a time
 // - Token IDs are provided by the caller
 class InferenceEngine {
 public:
     static constexpr int VOCAB_SIZE = 151936;
     static constexpr int MAX_CONTEXT = 128;
 
+    // max_prefill_tokens: maximum prompt tokens processed per chunk.
     InferenceEngine(
         const std::filesystem::path& layers_root,
-        const std::filesystem::path& model_head_dir
+        const std::filesystem::path& model_head_dir,
+        int max_prefill_tokens = 16
     );
 
     ~InferenceEngine();

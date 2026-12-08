@@ -19,12 +19,14 @@ __global__ void gqa_kernel(
     int kv_heads,
     int head_dim,
     int group_size,
-    int length
+    int query_start
 ) {
     int head = blockIdx.x;
+    int query_index = blockIdx.y;
     int d = threadIdx.x;
     int kv_head = head / group_size;
-
+    int query_position = query_start + query_index;
+    int length = query_position + 1;
 
     // extern keyword is used to declare a dynamic shared memory array. 
     // The size of this dynamic memory space is determined at kernel launch time by the third argument.
@@ -32,7 +34,8 @@ __global__ void gqa_kernel(
     __shared__ float scores[MAX_CONTEXT]; // scores for each token t.
     __shared__ float denom; // denominator for softmax normalization.
 
-    const float* query = q + head * head_dim;
+    const float* query =
+        q + (query_index * gridDim.x + head) * head_dim;
 
 
     // Compute K^T * Q for each token t, then reduce the result to get the score for each token t.
@@ -91,7 +94,52 @@ __global__ void gqa_kernel(
                   v[offset + d];
     }
 
-    output[head * head_dim + d] = result;
+    output[(query_index * gridDim.x + head) * head_dim + d] =
+        result;
+}
+
+void gqa_prefill(
+    const float* q,
+    const float* cache_k,
+    const float* cache_v,
+    float* output,
+    int q_heads,
+    int kv_heads,
+    int head_dim,
+    int query_start,
+    int query_tokens,
+    int cache_length,
+    cudaStream_t stream
+) {
+    if (!q || !cache_k || !cache_v || !output ||
+        q_heads <= 0 ||
+        kv_heads <= 0 ||
+        q_heads % kv_heads != 0 ||
+        head_dim <= 0 ||
+        head_dim > 1024 ||
+        (head_dim & (head_dim - 1)) != 0 ||
+        query_start < 0 ||
+        query_tokens <= 0 ||
+        cache_length < 1 ||
+        cache_length > MAX_CONTEXT ||
+        query_start > cache_length ||
+        query_tokens > cache_length - query_start) {
+        throw std::invalid_argument(
+            "Invalid GQA arguments");
+    }
+
+    int group = q_heads / kv_heads;
+    size_t shared_bytes =
+        head_dim * sizeof(float);
+
+    dim3 grid(q_heads, query_tokens);
+    gqa_kernel<<<grid, head_dim,
+                 shared_bytes, stream>>>(
+        q, cache_k, cache_v, output,
+        kv_heads, head_dim,
+        group, query_start);
+
+    CUDA_CHECK(cudaGetLastError());
 }
 
 void gqa_decode(
@@ -105,30 +153,15 @@ void gqa_decode(
     int cache_length,
     cudaStream_t stream
 ) {
-    if (!q || !cache_k || !cache_v || !output ||
-        q_heads <= 0 ||
-        kv_heads <= 0 ||
-        q_heads % kv_heads != 0 ||
-        head_dim <= 0 ||
-        head_dim > 1024 ||
-        (head_dim & (head_dim - 1)) != 0 ||
-        cache_length < 1 ||
-        cache_length > MAX_CONTEXT) {
+    if (cache_length < 1) {
         throw std::invalid_argument(
             "Invalid GQA arguments");
     }
 
-    int group = q_heads / kv_heads;
-    size_t shared_bytes =
-        head_dim * sizeof(float);
-
-    gqa_kernel<<<q_heads, head_dim,
-                 shared_bytes, stream>>>(
+    gqa_prefill(
         q, cache_k, cache_v, output,
-        kv_heads, head_dim,
-        group, cache_length);
-
-    CUDA_CHECK(cudaGetLastError());
+        q_heads, kv_heads, head_dim,
+        cache_length - 1, 1, cache_length, stream);
 }
 
 }

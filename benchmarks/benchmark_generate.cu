@@ -25,6 +25,7 @@ using edgeinfer::benchmark::get_gpu_memory;
 using edgeinfer::benchmark::percentile;
 
 constexpr double MIB = 1024.0 * 1024.0;
+constexpr int MAX_PREFILL_TOKENS = 16;
 
 int main(int argc, char** argv) {
     try {
@@ -90,7 +91,8 @@ int main(int argc, char** argv) {
 
         auto load_start = Clock::now();
 
-        InferenceEngine engine(model_root, head_dir);
+        InferenceEngine engine(
+            model_root, head_dir, MAX_PREFILL_TOKENS);
 
         CUDA_CHECK(cudaDeviceSynchronize());
         auto load_end = Clock::now();
@@ -209,6 +211,8 @@ int main(int argc, char** argv) {
         std::cout
             << "\n=== EdgeInfer FP32 Baseline ===\n"
             << "Prompt tokens: " << prompt.size() << "\n"
+            << "Max prefill tokens per chunk: "
+            << MAX_PREFILL_TOKENS << "\n"
             << "Generated tokens: " << new_tokens << "\n"
             << "Repeats: " << repeats << "\n"
             << "Model load: " << load_ms << " ms\n"

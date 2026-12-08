@@ -36,7 +36,7 @@ int main(int argc, char** argv) {
                 edgeinfer::InferenceEngine::VOCAB_SIZE);
 
         edgeinfer::InferenceEngine engine(
-            layers_root, head_dir);
+            layers_root, head_dir, 2);
 
         const auto actual = engine.generate(
             prompt,

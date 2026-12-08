@@ -169,6 +169,9 @@ Each run generated 8 tokens using FP32 with 5 timed repeats. The benchmark now r
   - Decode-only TPS measures the 7 tokens generated after prefill (~69.3–78.5 TPS). Because the first generated token is produced during prefill, this metric isolates pure autoregressive decoding speed; end-to-end TPS counts all 8 generated tokens and reflects full-request throughput.
 
 ### M13 — Nsight Systems Profiling (2026-12-05)
+
+![M13 Nsight Systems profile](benchmarks/profiles/images/m13_nsys_profile.png)
+
 - **Core evidence:**
   - Profiled end-to-end FP32 inference (`prompt_len=32`, `gen_len=8`, RTX 4050 Laptop GPU) using `nsys profile` (`benchmarks/profiles/edgeinfer_32.nsys-rep`).
   - **Execution Breakdown (39 total Decoder Forwards = 32 prompt + 7 decode steps):**
@@ -252,6 +255,9 @@ Each run generated 8 tokens using FP32 with 5 timed repeats. The benchmark repor
 | Free after generation trials | 3617 |
 | Decrease during model load | 2054 |
 
+#### Nsight Profiling
+![M14 Nsight Systems profile](benchmarks/profiles/images/m14_nsys_profile.png)
+
 - **Core evidence:**
   - **Benchmark (`benchmark_generate`, FP32, 8 generated tokens, 5 repeats, 15/15 PASS):**
 
@@ -266,6 +272,109 @@ Each run generated 8 tokens using FP32 with 5 timed repeats. The benchmark repor
   - Eliminating non-final prefill logits cut prefill latency by **~27%** across all prompt lengths with zero accuracy loss.
   - With runtime allocations eliminated, per-layer `cudaDeviceSynchronize()` calls are now the primary host-side bottleneck to remove next.
 
+### M15 — Implement batch prefill (2026-12-08)
+
+#### Benchmark summary
+
+Each run generated 8 tokens using FP32 with 5 timed repeats. Prompt embeddings were prefetched in chunks of 16 tokens; all trials passed end-to-end correctness.
+
+| Prompt tokens | Model load (ms) | Median prefill + first-token (ms) | Mean decode, 7 tokens (ms) | Median decode (ms) | P95 decode (ms) | Decode-only TPS |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 901.044 | 29.120 | 89.007 | 89.061 | 89.295 | 78.598 |
+| 64 | 869.488 | 56.881 | 93.230 | 93.266 | 93.485 | 75.054 |
+| 120 | 955.351 | 112.335 | 101.199 | 101.012 | 102.029 | 69.299 |
+
+| Prompt tokens | Mean end-to-end (ms) | Median end-to-end (ms) | P95 end-to-end (ms) | End-to-end TPS |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 118.229 | 118.341 | 118.584 | 67.601 |
+| 64 | 150.167 | 150.115 | 150.272 | 53.292 |
+| 120 | 213.565 | 213.539 | 213.821 | 37.464 |
+
+| GPU memory measurement | MiB |
+| --- | ---: |
+| Free before model load | 5671 |
+| Free after model load | 3585 |
+| Free after generation trials | 3585 |
+| Decrease during model load | 2086 |
+
+- **Core evidence:**
+  - **Benchmark (`benchmark_generate`, FP32, 8 generated tokens, 5 repeats, 15/15 PASS):**
+    - Prompt lengths **32, 64, and 120** all completed correctly.
+    - Median prefill + first-token latency: **29.120 ms**, **56.881 ms**, and **112.335 ms**, respectively.
+    - Median end-to-end latency: **118.341 ms**, **150.115 ms**, and **213.539 ms**, respectively.
+  - **Compared with M14 measurements:**
+    - Median prefill + first-token latency decreased by **90.0%** (32 tokens), **90.4%** (64), and **90.2%** (120).
+    - Median end-to-end latency decreased by **68.9%** (32 tokens), **78.0%** (64), and **82.9%** (120).
+- **Architecture decision:**
+  - Added causal multi-token attention and batched projection/normalization/MLP paths. `TransformerModel::prefill` splits prompt embeddings into chunks of up to 16 tokens, processes each chunk through all decoder layers, and advances each layer's KV cache before processing the next chunk.
+  - The inference engine computes the LM Head only for the last prompt hidden state; generated tokens continue through the existing single-token decode path.
+- **Lesson:**
+  - Chunked batch prefill changes prompt processing from repeated single-token GEMV-style work to multi-token GEMM work, substantially reducing measured prompt latency while preserving end-to-end correctness on the 32-, 64-, and 120-token references.
+  - Decode latency remained close to the M14 baseline; the observed end-to-end improvement comes primarily from faster prompt prefill, not a faster autoregressive decode path.
+- **Reproduce:**
+  ```bash
+  ./build/benchmarks/benchmark_generate \
+      data/qwen2.5-0.5b \
+      data/qwen2.5-0.5b/model_head_data \
+      data/qwen2.5-0.5b/long_context/32 5
+
+  ./build/benchmarks/benchmark_generate \
+      data/qwen2.5-0.5b \
+      data/qwen2.5-0.5b/model_head_data \
+      data/qwen2.5-0.5b/long_context/64 5
+
+  ./build/benchmarks/benchmark_generate \
+      data/qwen2.5-0.5b \
+      data/qwen2.5-0.5b/model_head_data \
+      data/qwen2.5-0.5b/long_context/120 5
+  ```
+  - GPU: RTX 4050 Laptop GPU. Precision: FP32. Chunk size: 16 tokens. CUDA/library versions and commit SHA: not recorded with these runs.
+
+#### Prefill chunk-size sweep
+
+The benchmark was repeated with maximum prefill chunk sizes of 32, 64, and 128 tokens. Each setting was tested with prompt lengths 32, 64, and 120; each configuration generated 8 tokens over 5 timed repeats. All **45/45 trials passed correctness**.
+
+| Max prefill tokens | Prompt tokens | Model load (ms) | Median prefill + first-token (ms) | Mean decode, 7 tokens (ms) | Median decode (ms) | P95 decode (ms) | Mean end-to-end (ms) | Median end-to-end (ms) | P95 end-to-end (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 32 | 866.028 | 15.024 | 89.984 | 88.952 | 94.466 | 105.248 | 104.017 | 110.724 |
+| 32 | 64 | 913.512 | 26.985 | 94.106 | 93.442 | 96.072 | 121.286 | 120.793 | 123.795 |
+| 32 | 120 | 916.186 | 54.432 | 101.302 | 101.179 | 101.730 | 155.600 | 155.778 | 156.170 |
+| 64 | 32 | 877.730 | 15.405 | 89.545 | 89.094 | 91.148 | 105.141 | 104.393 | 107.473 |
+| 64 | 64 | 880.217 | 17.243 | 93.484 | 93.425 | 93.736 | 110.857 | 110.859 | 110.984 |
+| 64 | 120 | 902.531 | 34.941 | 101.555 | 101.560 | 101.993 | 136.837 | 136.690 | 137.949 |
+| 128 | 32 | 906.196 | 14.841 | 89.937 | 89.932 | 90.642 | 105.023 | 104.807 | 106.377 |
+| 128 | 64 | 920.084 | 17.897 | 93.335 | 93.263 | 93.662 | 111.139 | 111.127 | 111.441 |
+| 128 | 120 | 981.298 | 27.133 | 101.952 | 101.897 | 102.438 | 129.103 | 129.062 | 129.697 |
+
+| Max prefill tokens | Prompt tokens | Decode-only TPS | End-to-end TPS |
+| ---: | ---: | ---: | ---: |
+| 32 | 32 | 78.694 | 76.911 |
+| 32 | 64 | 74.912 | 66.229 |
+| 32 | 120 | 69.184 | 51.355 |
+| 64 | 32 | 78.569 | 76.634 |
+| 64 | 64 | 74.927 | 72.164 |
+| 64 | 120 | 68.925 | 58.527 |
+| 128 | 32 | 77.836 | 76.330 |
+| 128 | 64 | 75.056 | 71.990 |
+| 128 | 120 | 68.697 | 61.986 |
+
+| Max prefill tokens | GPU free before load (MiB) | GPU free after load/runs (MiB) | Free-memory decrease on load (MiB) |
+| ---: | ---: | ---: | ---: |
+| 32 | 5671 | 3553 | 2118 |
+| 64 | 5671 | 3481 | 2190 |
+| 128 | 5671 | 3233 | 2438 |
+
+
+- **Sweep result:**
+  - For a 120-token prompt, median prefill + first-token latency fell from **54.432 ms** at chunk 32 to **34.941 ms** at chunk 64 and **27.133 ms** at chunk 128.
+  - Larger chunks also used more GPU memory at model load: free-memory decrease rose from **2118 MiB** (chunk 32) to **2190 MiB** (chunk 64) and **2438 MiB** (chunk 128). This is whole-model load delta, not an isolated measurement of scratch-buffer memory.
+  - Decode latency stayed broadly similar across chunk settings; chunk size primarily trades prefill latency against memory use.
+- **Reproduce:**
+  - Run `benchmark_generate` with prompt directories `long_context/32`, `long_context/64`, and `long_context/120`, 5 repeats, rebuilding/configuring the benchmark for each listed `MAX_PREFILL_TOKENS` value (32, 64, or 128).
+  - GPU: RTX 4050 Laptop GPU. Precision: FP32. CUDA/library versions and commit SHA: not recorded with these runs.
+
+#### Nsight Profiling
+![M15 Nsight Systems batch prefill profile](benchmarks/profiles/images/m15_nsys_profile.png)
 
 ## Next experiment / entry template
 

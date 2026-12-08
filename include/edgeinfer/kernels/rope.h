@@ -17,4 +17,17 @@ void apply_rope(
     cudaStream_t stream = nullptr
 );
 
+// Multiple tokens, layout [tokens, heads, head_dim].
+// Positions are position_start through position_start + tokens - 1.
+void apply_rope_batch(
+    const float* input,
+    float* output,
+    int tokens,
+    int heads,
+    int head_dim,
+    int position_start,
+    float theta_base = 1000000.0f,
+    cudaStream_t stream = nullptr
+);
+
 }

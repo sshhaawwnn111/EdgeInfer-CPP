@@ -22,6 +22,14 @@ target_link_libraries(attention_layer_test
     PRIVATE edgeinfer
 )
 
+add_executable(gqa_prefill_test
+    gqa_prefill_test.cu
+)
+
+target_link_libraries(gqa_prefill_test
+    PRIVATE edgeinfer
+)
+
 add_executable(transformer_ops_test
     transformer_ops_test.cu
 )
@@ -107,6 +115,11 @@ add_test(
 add_test(
     NAME AttentionLayerCorrectness
     COMMAND attention_layer_test
+)
+
+add_test(
+    NAME BatchedGQACorrectness
+    COMMAND gqa_prefill_test
 )
 
 add_test(

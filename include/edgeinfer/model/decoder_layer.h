@@ -37,12 +37,23 @@ public:
         const DecoderWeights& weights,
         int max_tokens = 16);
 
+    // max_prefill_tokens controls per-call prefill and layer scratch capacity.
+    DecoderLayer(
+        cublasHandle_t handle,
+        const DecoderWeights& weights,
+        int max_tokens,
+        int max_prefill_tokens);
+
     DecoderLayer(const DecoderLayer&) = delete;
     DecoderLayer& operator=(const DecoderLayer&) = delete;
 
     // Input/output: GPU FP32 [896].
     // One token per call.
     void forward(const float* x, float* output);
+
+    // Input/output: GPU FP32 [tokens, 896].
+    // tokens must not exceed the configured prefill chunk size.
+    void prefill(const float* x, float* output, int tokens);
 
     void reset();
 
@@ -52,6 +63,7 @@ private:
     cublasHandle_t handle_;
     DecoderWeights weights_;
     AttentionLayer attention_;
+    int max_prefill_tokens_;
 
     // Persistent GPU activation buffers
     CudaBuffer norm_;

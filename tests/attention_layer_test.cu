@@ -244,6 +244,83 @@ int main() {
                   << (reset_ok ? "PASS" : "FAIL")
                   << "\n";
 
+        constexpr int batch_tokens = 3;
+        edgeinfer::AttentionLayer batch_gpu(
+            handle.get(),
+            dwq.as<float>(), dwk.as<float>(),
+            dwv.as<float>(), dwo.as<float>(),
+            dbq.as<float>(), dbk.as<float>(),
+            dbv.as<float>(), 16, 2);
+        edgeinfer::AttentionLayer serial_gpu(
+            handle.get(),
+            dwq.as<float>(), dwk.as<float>(),
+            dwv.as<float>(), dwo.as<float>(),
+            dbq.as<float>(), dbk.as<float>(),
+            dbv.as<float>(), 16);
+
+        Vec prefix = make_data(H, 2.1, 0.3);
+        dx.copy_from_host(prefix.data(), H * sizeof(float));
+        batch_gpu.forward(dx.as<float>(), dy.as<float>());
+        serial_gpu.forward(dx.as<float>(), dy.as<float>());
+
+        Vec batch_input(batch_tokens * H);
+        for (int token = 0; token < batch_tokens; ++token) {
+            Vec values = make_data(H, 2.2 + token, 0.3);
+            std::copy(
+                values.begin(),
+                values.end(),
+                batch_input.begin() + token * H);
+        }
+
+        CudaBuffer dbatch_input(
+            batch_input.size() * sizeof(float));
+        CudaBuffer dbatch_output(
+            batch_input.size() * sizeof(float));
+        dbatch_input.copy_from_host(
+            batch_input.data(), dbatch_input.size_bytes());
+
+        batch_gpu.prefill(
+            dbatch_input.as<float>(),
+            dbatch_output.as<float>(),
+            2);
+        batch_gpu.prefill(
+            dbatch_input.as<float>() + 2 * H,
+            dbatch_output.as<float>() + 2 * H,
+            batch_tokens - 2);
+
+        Vec batched_output(batch_input.size());
+        dbatch_output.copy_to_host(
+            batched_output.data(), dbatch_output.size_bytes());
+
+        bool batch_ok = true;
+        for (int token = 0; token < batch_tokens; ++token) {
+            const float* token_input =
+                batch_input.data() + token * H;
+            dx.copy_from_host(
+                token_input, H * sizeof(float));
+            serial_gpu.forward(dx.as<float>(), dy.as<float>());
+
+            Vec serial_output(H);
+            Vec token_batch_output(H);
+            dy.copy_to_host(
+                serial_output.data(), H * sizeof(float));
+            std::copy_n(
+                batched_output.begin() + token * H,
+                H,
+                token_batch_output.begin());
+
+            batch_ok = compare(
+                serial_output, token_batch_output) && batch_ok;
+        }
+
+        batch_ok = batch_ok &&
+            batch_gpu.cache_length() == batch_tokens + 1 &&
+            serial_gpu.cache_length() == batch_tokens + 1;
+        all_pass &= batch_ok;
+
+        std::cout << "Batched attention prefill: "
+                  << (batch_ok ? "PASS" : "FAIL") << "\n";
+
         std::cout << "\nFinal result: "
                   << (all_pass ? "ALL PASS" : "FAIL")
                   << "\n";
