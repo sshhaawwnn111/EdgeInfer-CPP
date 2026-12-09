@@ -196,40 +196,6 @@ Each run generated 8 tokens using FP32 with 5 timed repeats. The benchmark now r
         benchmarks/profiles/edgeinfer_32.qdstrm
     ```
 
-### M14 — Optimize: Remove LM head pass for sequential prefill (2026-12-05)
-#### Benchmark summary
-
-Each run generated 8 tokens using FP32 with 5 timed repeats. The benchmark reports prefill/first-token latency, decode-only latency, and full end-to-end latency separately.
-
-| Prompt tokens | Model load (ms) | Median prefill + first-token (ms) | Mean decode, 7 tokens (ms) | Median decode (ms) | P95 decode (ms) | Decode-only TPS |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 32 | 906.252 | 291.559 | 88.832 | 88.847 | 89.256 | 78.788 |
-| 64 | 861.626 | 590.014 | 93.323 | 93.368 | 93.850 | 74.972 |
-| 120 | 901.838 | 1145.916 | 100.910 | 100.872 | 101.231 | 69.395 |
-
-| Prompt tokens | Mean end-to-end (ms) | Median end-to-end (ms) | P95 end-to-end (ms) | End-to-end TPS |
-| ---: | ---: | ---: | ---: | ---: |
-| 32 | 380.137 | 380.056 | 381.852 | 21.050 |
-| 64 | 683.172 | 683.633 | 683.871 | 11.702 |
-| 120 | 1247.281 | 1246.799 | 1251.407 | 6.416 |
-
-| GPU memory measurement | MiB |
-| --- | ---: |
-| Free before model load | 5671 |
-| Free after model load | 3617 |
-| Free after generation trials | 3617 |
-| Decrease during model load | 2054 |
-
-- **Core evidence:**
-  - Ran `./build/benchmarks/benchmark_generate` with prompt lengths 32, 64, and 120, 8 generated tokens, and 5 repeats per length. All **15/15 trials passed correctness**.
-
-
-- **Architecture decision:**
-  - During sequential prefill, run the final RMSNorm and LM Head only for the last prompt token; skip both and the CPU argmax for earlier prompt tokens. Continue computing logits for every generated token.
-
-- **Lesson:**
-  - Compared with M12, median prefill + first-token latency fell by **26.2%** (32 tokens), **27.5%** (64), and **27.6%** (120), while mean decode latency stayed similar. Avoiding 31 unnecessary LM Head projections per request directly improves prefill and end-to-end latency without changing generated-token decoding.
-
 
 ### M14 — Skip Redundant Prefill LM Head & Isolate Inference Profiling (2026-12-05 to 12-07)
 #### Benchmark summary
@@ -272,7 +238,10 @@ Each run generated 8 tokens using FP32 with 5 timed repeats. The benchmark repor
   - Eliminating non-final prefill logits cut prefill latency by **~27%** across all prompt lengths with zero accuracy loss.
   - With runtime allocations eliminated, per-layer `cudaDeviceSynchronize()` calls are now the primary host-side bottleneck to remove next.
 
-### M15 — Implement batch prefill (2026-12-08)
+### M15 — Configurable Chunked Prefill (`GEMV` $\rightarrow$ `GEMM`) (2026-12-08)
+
+#### Nsight Profiling
+![M15 Nsight Systems batch prefill profile](benchmarks/profiles/images/m15_nsys_profile.png)
 
 #### Benchmark summary
 
@@ -311,6 +280,7 @@ Each run generated 8 tokens using FP32 with 5 timed repeats. Prompt embeddings w
 - **Lesson:**
   - Chunked batch prefill changes prompt processing from repeated single-token GEMV-style work to multi-token GEMM work, substantially reducing measured prompt latency while preserving end-to-end correctness on the 32-, 64-, and 120-token references.
   - Decode latency remained close to the M14 baseline; the observed end-to-end improvement comes primarily from faster prompt prefill, not a faster autoregressive decode path.
+  - Eliminating the remaining 467 per-layer `cudaDeviceSynchronize()` calls is now the highest-leverage host-side optimization.
 - **Reproduce:**
   ```bash
   ./build/benchmarks/benchmark_generate \
@@ -373,8 +343,35 @@ The benchmark was repeated with maximum prefill chunk sizes of 32, 64, and 128 t
   - Run `benchmark_generate` with prompt directories `long_context/32`, `long_context/64`, and `long_context/120`, 5 repeats, rebuilding/configuring the benchmark for each listed `MAX_PREFILL_TOKENS` value (32, 64, or 128).
   - GPU: RTX 4050 Laptop GPU. Precision: FP32. CUDA/library versions and commit SHA: not recorded with these runs.
 
-#### Nsight Profiling
-![M15 Nsight Systems batch prefill profile](benchmarks/profiles/images/m15_nsys_profile.png)
+
+### M16
+Turns out the synchronization isn't the problem, from nsight systems GUI, GPU is now compute bound, so reducing synchronization is not going to help much.
+
+#### Nsight Compute: Decode GEMV bandwidth and occupancy
+
+The Nsight Systems GUI showed that the profiled workload was no longer dominated by synchronization. A follow-up Nsight Compute run profiled cuBLAS GEMV kernels during generation:
+
+```bash
+sudo ncu --metrics \
+  sm__throughput.avg.pct_of_peak_sustained_elapsed,dram__throughput.avg.pct_of_peak_sustained_elapsed \
+  --kernel-name regex:gemv --launch-skip 2 --launch-count 2 \
+  ./build/benchmarks/benchmark_generate \
+  data/qwen2.5-0.5b data/qwen2.5-0.5b/model_head_data \
+  data/qwen2.5-0.5b/long_context/32 1
+```
+
+- **Run result:** 32-token prompt, 16-token maximum prefill chunk, 8 generated tokens, 1 repeat; correctness passed. Prefill + first token took **35.704 ms**, decode (7 tokens) took **122.335 ms**, and end-to-end took **158.105 ms**. Decode-only throughput was **57.220 tokens/s**.
+- **Profiled kernel:** `gemv2T_kernel_val`, grid `(18992, 1, 1)`, block `(128, 1, 1)`, GPU CC 8.9. The two profiled launches reported **97.31% / 97.37% DRAM throughput** and **25.29% / 25.17% SM throughput**, respectively. This is strong evidence that these GEMV launches are bandwidth-limited; it does not imply every kernel or generation phase has the same bottleneck.
+- **Other projection samples noted during profiling:** a larger projection sample reported **79.91% DRAM / 17.77% SM throughput**, grid `(224, 1, 1)` with block `(8, 4, 1)`. Two smaller projection samples reported **39.33% / 11.35%** and **37.93% / 10.98%** (DRAM / SM), each with grid `(8, 1, 1)` and block `(32, 16, 1)`. The exact launch-to-layer mapping was not recorded, so these are treated as representative samples rather than measurements for every layer.
+- **Interpretation:** the large projection sample is consistent with a memory-bandwidth bottleneck. An 8-block grid can use at most 8 SMs concurrently, below the RTX 4050 Laptop GPU's 20 SMs; this limits available parallelism and can contribute to the lower measured throughput in the small-projection samples.
+- **Optimization candidates (not yet implemented or benchmarked):**
+  1. Evaluate FP16 weights and GEMV/GEMM paths to reduce weight traffic; measure accuracy and end-to-end speed rather than assuming a 2x gain.
+  2. Evaluate QKV and gate/up weight fusion to combine small projections, increase available parallelism, and reduce kernel launches.
+  3. Evaluate CUDA Graph capture for the decode loop to reduce CPU launch overhead, particularly if faster kernels make dispatch overhead more significant.
+- **Takeaway:** prioritize data movement and small-grid utilization for decode GEMV work; reducing synchronization alone is unlikely to address these measured kernel bottlenecks. Prefill and decode can have different bottlenecks, so profile them separately.
+
+
+
 
 ## Next experiment / entry template
 

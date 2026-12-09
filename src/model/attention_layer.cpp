@@ -146,7 +146,7 @@ void AttentionLayer::forward(
         handle_, context_.as<float>(), wo_, output,
         1, HIDDEN, HIDDEN);
 
-    CUDA_CHECK(cudaDeviceSynchronize());
+    // CUDA_CHECK(cudaDeviceSynchronize());
 }
 
 void AttentionLayer::prefill(
@@ -220,7 +220,7 @@ void AttentionLayer::prefill(
         handle_, context_.as<float>(), wo_,
         output, tokens, HIDDEN, HIDDEN);
 
-    CUDA_CHECK(cudaDeviceSynchronize());
+    // CUDA_CHECK(cudaDeviceSynchronize());
 }
 
 void AttentionLayer::reset() {
