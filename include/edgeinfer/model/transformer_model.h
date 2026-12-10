@@ -2,6 +2,9 @@
 
 #include "edgeinfer/core/cuda_buffer.h"
 #include "edgeinfer/kernels/linear.h"
+#include "edgeinfer/runtime/model_weights.h"
+
+#include <cuda_fp16.h>
 
 #include <cstddef>
 #include <filesystem>
@@ -30,6 +33,12 @@ public:
         int max_tokens,
         int max_prefill_tokens);
 
+    TransformerModel(
+        const std::vector<std::filesystem::path>& directories,
+        int max_tokens,
+        int max_prefill_tokens,
+        ModelWeightPrecision precision);
+
     ~TransformerModel();
 
     TransformerModel(const TransformerModel&) = delete;
@@ -40,12 +49,21 @@ public:
     // Sequential single-token execution, default CUDA stream.
     void forward(const float* input, float* output);
 
+    // Device FP16 pointers, each with at least H elements.
+    void forward(const __half* input, __half* output);
+
     // input/output: device FP32 [tokens, H].
     // Automatically processes the prompt in configured-size chunks.
     // input and output must not alias.
     void prefill(
         const float* input,
         float* output,
+        int tokens);
+
+    // input/output: device FP16 [tokens, H].
+    void prefill(
+        const __half* input,
+        __half* output,
         int tokens);
 
     void reset();
@@ -55,6 +73,8 @@ public:
     int cache_length() const;
 
     int max_context() const;
+
+    ModelWeightPrecision precision() const;
 
     bool cache_lengths_equal(int length) const;
 
@@ -68,6 +88,7 @@ private:
 
     int max_tokens_ = 16;
     int max_prefill_tokens_ = 16;
+    ModelWeightPrecision precision_ = ModelWeightPrecision::FP32;
 
     CudaBuffer buffer_a_;
     CudaBuffer buffer_b_;

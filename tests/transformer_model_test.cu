@@ -97,6 +97,56 @@ Metrics compare(
     return m;
 }
 
+Metrics compare_fp16(
+    const std::vector<float>& expected,
+    const std::vector<__half>& actual
+) {
+    if (expected.size() != actual.size())
+        throw std::runtime_error("FP16 shape mismatch");
+
+    Metrics m;
+    double squared_error = 0.0;
+    for (size_t i = 0; i < expected.size(); ++i) {
+        const double ref = expected[i];
+        const double output = __half2float(actual[i]);
+        if (!std::isfinite(ref) || !std::isfinite(output)) {
+            ++m.nonfinite;
+            ++m.failures;
+            continue;
+        }
+
+        const double error = std::abs(ref - output);
+        if (error > m.max_abs) {
+            m.max_abs = error;
+            m.worst_index = i;
+        }
+        squared_error += error * error;
+        m.max_relative = std::max(
+            m.max_relative,
+            error / std::max(std::abs(ref), 1e-6));
+
+        const double tolerance =
+            3e-3 + 3e-3 * std::abs(ref);
+        if (error > tolerance) {
+            ++m.failures;
+        }
+    }
+
+    m.rmse = std::sqrt(
+        squared_error / expected.size());
+    return m;
+}
+
+std::vector<__half> to_fp16(
+    const std::vector<float>& values
+) {
+    std::vector<__half> result(values.size());
+    for (size_t i = 0; i < values.size(); ++i) {
+        result[i] = __float2half(values[i]);
+    }
+    return result;
+}
+
 int main(int argc, char** argv) {
     try {
         if (argc != 4) {
@@ -271,6 +321,104 @@ int main(int argc, char** argv) {
         all_pass &= prefill_ok;
         std::cout << "Automatic chunked prefill: "
                   << (prefill_ok ? "PASS" : "FAIL") << "\n";
+
+        edgeinfer::TransformerModel fp16_model(
+            {dir0, dir1}, 16, 2,
+            edgeinfer::ModelWeightPrecision::FP16);
+        CudaBuffer dx_fp16(H * sizeof(__half));
+        CudaBuffer dy_fp16(H * sizeof(__half));
+        bool fp16_ok =
+            fp16_model.precision() ==
+            edgeinfer::ModelWeightPrecision::FP16;
+
+        std::cout << "\nFP16 multi-layer forward\n";
+        for (int pos = 0; pos < prefill_tokens; ++pos) {
+            const auto input = read_tensor(
+                dir0 /
+                    ("input_" + std::to_string(pos) + ".bin"));
+            const auto expected = read_tensor(
+                reference /
+                    ("output_" + std::to_string(pos) + ".bin"));
+            const auto input_fp16 = to_fp16(input);
+
+            dx_fp16.copy_from_host(
+                input_fp16.data(),
+                input_fp16.size() * sizeof(__half));
+            fp16_model.forward(
+                dx_fp16.as<__half>(), dy_fp16.as<__half>());
+
+            std::vector<__half> actual(H);
+            dy_fp16.copy_to_host(
+                actual.data(), actual.size() * sizeof(__half));
+            const Metrics m = compare_fp16(expected, actual);
+            const bool token_ok =
+                m.failures == 0 &&
+                m.nonfinite == 0 &&
+                fp16_model.cache_lengths_equal(pos + 1);
+            fp16_ok &= token_ok;
+
+            std::cout
+                << "FP16 position " << pos
+                << " max_abs=" << m.max_abs
+                << " rmse=" << m.rmse
+                << " failures=" << m.failures
+                << " nonfinite=" << m.nonfinite
+                << (token_ok ? " PASS" : " FAIL")
+                << "\n";
+        }
+
+        fp16_model.reset();
+        const bool fp16_reset_ok =
+            fp16_model.cache_lengths_equal(0);
+        fp16_ok &= fp16_reset_ok;
+
+        std::vector<__half> batch_input_fp16 =
+            to_fp16(batch_input);
+        std::vector<__half> batch_output_fp16(
+            prefill_tokens * H);
+        CudaBuffer dbatch_input_fp16(
+            batch_input_fp16.size() * sizeof(__half));
+        CudaBuffer dbatch_output_fp16(
+            batch_output_fp16.size() * sizeof(__half));
+        dbatch_input_fp16.copy_from_host(
+            batch_input_fp16.data(),
+            dbatch_input_fp16.size_bytes());
+
+        fp16_model.prefill(
+            dbatch_input_fp16.as<__half>(),
+            dbatch_output_fp16.as<__half>(),
+            prefill_tokens);
+        dbatch_output_fp16.copy_to_host(
+            batch_output_fp16.data(),
+            dbatch_output_fp16.size_bytes());
+
+        bool fp16_prefill_ok =
+            fp16_model.cache_lengths_equal(prefill_tokens);
+        for (int pos = 0; pos < prefill_tokens; ++pos) {
+            const auto expected = read_tensor(
+                reference /
+                    ("output_" + std::to_string(pos) + ".bin"));
+            std::vector<__half> actual(
+                batch_output_fp16.begin() + pos * H,
+                batch_output_fp16.begin() + (pos + 1) * H);
+            const Metrics m = compare_fp16(expected, actual);
+            const bool token_ok =
+                m.failures == 0 && m.nonfinite == 0;
+            fp16_prefill_ok &= token_ok;
+
+            std::cout
+                << "FP16 chunked prefill position " << pos
+                << " max_abs=" << m.max_abs
+                << " failures=" << m.failures
+                << " nonfinite=" << m.nonfinite
+                << (token_ok ? " PASS" : " FAIL")
+                << "\n";
+        }
+        fp16_ok &= fp16_prefill_ok;
+        all_pass &= fp16_ok;
+        std::cout << "FP16 TransformerModel: "
+                  << (fp16_ok ? "PASS" : "FAIL")
+                  << "\n";
 
         std::cout << "\nFinal result: "
                   << (all_pass ? "ALL PASS" : "FAIL")

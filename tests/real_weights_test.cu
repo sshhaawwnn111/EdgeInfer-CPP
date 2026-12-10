@@ -1,7 +1,9 @@
 
 #include "edgeinfer/core/cuda_buffer.h"
 #include "edgeinfer/core/cuda_check.h"
+#include "edgeinfer/runtime/model_weights.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -183,6 +185,77 @@ int main(int argc, char** argv) {
                       << " " << (passed ? "PASS" : "FAIL")
                       << "\n";
         }
+
+        edgeinfer::ModelWeights fp16_weights(
+            directory, edgeinfer::ModelWeightPrecision::FP16);
+        const auto fp16_view = fp16_weights.view_fp16();
+        const std::array<const __half*, 12> fp16_tensors{{
+            fp16_view.input_norm,
+            fp16_view.post_norm,
+            fp16_view.wq,
+            fp16_view.wk,
+            fp16_view.wv,
+            fp16_view.wo,
+            fp16_view.bq,
+            fp16_view.bk,
+            fp16_view.bv,
+            fp16_view.w_gate,
+            fp16_view.w_up,
+            fp16_view.w_down
+        }};
+
+        std::size_t expected_fp16_bytes = 0;
+        bool fp16_weights_ok =
+            fp16_weights.precision() ==
+            edgeinfer::ModelWeightPrecision::FP16;
+        for (std::size_t index = 0;
+             index < WEIGHTS.size();
+             ++index) {
+            const auto& spec = WEIGHTS[index];
+            expected_fp16_bytes +=
+                spec.elements * sizeof(__half);
+            const auto host = read_fp32(
+                directory /
+                    (std::string(spec.name) + ".bin"),
+                spec.elements);
+            const std::size_t count =
+                std::min<std::size_t>(128, spec.elements);
+            std::vector<__half> actual(count);
+            CUDA_CHECK(cudaMemcpy(
+                actual.data(), fp16_tensors[index],
+                count * sizeof(__half),
+                cudaMemcpyDeviceToHost));
+
+            for (std::size_t element = 0;
+                 element < count;
+                 ++element) {
+                if (__half2float(actual[element]) !=
+                    __half2float(__float2half_rn(host[element]))) {
+                    fp16_weights_ok = false;
+                    break;
+                }
+            }
+        }
+
+        fp16_weights_ok =
+            fp16_weights_ok &&
+            fp16_weights.total_bytes() == expected_fp16_bytes;
+
+        bool wrong_view_rejected = false;
+        try {
+            static_cast<void>(fp16_weights.view());
+        } catch (const std::logic_error&) {
+            wrong_view_rejected = true;
+        }
+        fp16_weights_ok = fp16_weights_ok && wrong_view_rejected;
+        all_pass = all_pass && fp16_weights_ok;
+
+        std::cout << "FP16 ModelWeights bytes="
+                  << fp16_weights.total_bytes()
+                  << " expected=" << expected_fp16_bytes
+                  << " conversion="
+                  << (fp16_weights_ok ? "PASS" : "FAIL")
+                  << "\n";
 
         CUDA_CHECK(cudaDeviceSynchronize());
 

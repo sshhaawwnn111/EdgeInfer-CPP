@@ -6,6 +6,14 @@ target_link_libraries(operator_integration_test
     PRIVATE edgeinfer
 )
 
+add_executable(kv_cache_runtime_test
+    kv_cache_runtime_test.cu
+)
+
+target_link_libraries(kv_cache_runtime_test
+    PRIVATE edgeinfer
+)
+
 add_executable(linear_test
     linear_test.cu
 )
@@ -105,6 +113,11 @@ target_link_libraries(qwen_generate_test
 add_test(
     NAME OperatorIntegration
     COMMAND operator_integration_test
+)
+
+add_test(
+    NAME KVCacheRuntime
+    COMMAND kv_cache_runtime_test
 )
 
 add_test(

@@ -27,6 +27,24 @@ struct DecoderWeights {
     const float* w_down;
 };
 
+struct DecoderWeightsFP16 {
+    const __half* input_norm;
+    const __half* post_norm;
+
+    const __half* wq;
+    const __half* wk;
+    const __half* wv;
+    const __half* wo;
+
+    const __half* bq;
+    const __half* bk;
+    const __half* bv;
+
+    const __half* w_gate;
+    const __half* w_up;
+    const __half* w_down;
+};
+
 class DecoderLayer {
 public:
     static constexpr int H = 896;
@@ -44,6 +62,17 @@ public:
         int max_tokens,
         int max_prefill_tokens);
 
+    DecoderLayer(
+        cublasHandle_t handle,
+        const DecoderWeightsFP16& weights,
+        int max_tokens = 16);
+
+    DecoderLayer(
+        cublasHandle_t handle,
+        const DecoderWeightsFP16& weights,
+        int max_tokens,
+        int max_prefill_tokens);
+
     DecoderLayer(const DecoderLayer&) = delete;
     DecoderLayer& operator=(const DecoderLayer&) = delete;
 
@@ -51,9 +80,18 @@ public:
     // One token per call.
     void forward(const float* x, float* output);
 
+    // Input/output: GPU FP16 [896].
+    void forward(const __half* x, __half* output);
+
     // Input/output: GPU FP32 [tokens, 896].
     // tokens must not exceed the configured prefill chunk size.
     void prefill(const float* x, float* output, int tokens);
+
+    // Input/output: GPU FP16 [tokens, 896].
+    void prefill(
+        const __half* x,
+        __half* output,
+        int tokens);
 
     void reset();
 
@@ -61,7 +99,8 @@ public:
 
 private:
     cublasHandle_t handle_;
-    DecoderWeights weights_;
+    DecoderWeights weights_{};
+    DecoderWeightsFP16 weights_fp16_{};
     AttentionLayer attention_;
     int max_prefill_tokens_;
 

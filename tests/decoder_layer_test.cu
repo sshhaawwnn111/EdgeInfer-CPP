@@ -9,6 +9,14 @@
 
 using Vec = std::vector<float>;
 
+std::vector<__half> to_fp16(const Vec& values) {
+    std::vector<__half> result(values.size());
+    for (size_t i = 0; i < values.size(); ++i) {
+        result[i] = __float2half(values[i]);
+    }
+    return result;
+}
+
 constexpr int H = 896;
 constexpr int M = 4864;
 constexpr int QH = 14;
@@ -205,6 +213,28 @@ bool compare(const Vec& a, const Vec& b) {
     return failures == 0;
 }
 
+bool compare_fp16(const Vec& expected, const std::vector<__half>& actual) {
+    if (expected.size() != actual.size()) return false;
+
+    double max_error = 0.0;
+    int failures = 0;
+    for (size_t i = 0; i < expected.size(); ++i) {
+        const float value = __half2float(actual[i]);
+        const double error =
+            std::abs(double(expected[i]) - value);
+        const double tolerance =
+            3e-3 + 2e-3 * std::abs(double(expected[i]));
+        max_error = std::max(max_error, error);
+        if (!std::isfinite(value) || error > tolerance) {
+            ++failures;
+        }
+    }
+
+    std::cout << " max_error=" << max_error
+              << " failures=" << failures;
+    return failures == 0;
+}
+
 int main() {
     try {
         edgeinfer::CublasHandle handle;
@@ -253,13 +283,49 @@ int main() {
             dg.as<float>(), du.as<float>(), dd.as<float>()
         };
 
+        auto upload_fp16 = [](const Vec& values) {
+            const auto half_values = to_fp16(values);
+            CudaBuffer buffer(
+                half_values.size() * sizeof(__half));
+            buffer.copy_from_host(
+                half_values.data(), buffer.size_bytes());
+            return buffer;
+        };
+
+        CudaBuffer dn1_fp16 = upload_fp16(w.n1);
+        CudaBuffer dn2_fp16 = upload_fp16(w.n2);
+        CudaBuffer dwq_fp16 = upload_fp16(w.wq);
+        CudaBuffer dwk_fp16 = upload_fp16(w.wk);
+        CudaBuffer dwv_fp16 = upload_fp16(w.wv);
+        CudaBuffer dwo_fp16 = upload_fp16(w.wo);
+        CudaBuffer dbq_fp16 = upload_fp16(w.bq);
+        CudaBuffer dbk_fp16 = upload_fp16(w.bk);
+        CudaBuffer dbv_fp16 = upload_fp16(w.bv);
+        CudaBuffer dg_fp16 = upload_fp16(w.gate);
+        CudaBuffer du_fp16 = upload_fp16(w.up);
+        CudaBuffer dd_fp16 = upload_fp16(w.down);
+
+        edgeinfer::DecoderWeightsFP16 weights_fp16{
+            dn1_fp16.as<__half>(), dn2_fp16.as<__half>(),
+            dwq_fp16.as<__half>(), dwk_fp16.as<__half>(),
+            dwv_fp16.as<__half>(), dwo_fp16.as<__half>(),
+            dbq_fp16.as<__half>(), dbk_fp16.as<__half>(),
+            dbv_fp16.as<__half>(),
+            dg_fp16.as<__half>(), du_fp16.as<__half>(),
+            dd_fp16.as<__half>()
+        };
+
         edgeinfer::DecoderLayer gpu(
             handle.get(), weights, 16);
+        edgeinfer::DecoderLayer gpu_fp16(
+            handle.get(), weights_fp16, 16);
 
         CPUDecoder cpu{w};
 
         CudaBuffer dx(H * sizeof(float));
         CudaBuffer dy(H * sizeof(float));
+        CudaBuffer dx_fp16(H * sizeof(__half));
+        CudaBuffer dy_fp16(H * sizeof(__half));
 
         bool all_pass = true;
 
@@ -278,12 +344,29 @@ int main() {
             ok = ok && gpu.cache_length() == pos + 1;
             all_pass &= ok;
 
+            const auto x_fp16 = to_fp16(x);
+            dx_fp16.copy_from_host(
+                x_fp16.data(), x_fp16.size() * sizeof(__half));
+            gpu_fp16.forward(
+                dx_fp16.as<__half>(), dy_fp16.as<__half>());
+            std::vector<__half> actual_fp16(H);
+            dy_fp16.copy_to_host(
+                actual_fp16.data(),
+                actual_fp16.size() * sizeof(__half));
+            const bool fp16_ok =
+                compare_fp16(expected, actual_fp16) &&
+                gpu_fp16.cache_length() == pos + 1;
+            all_pass &= fp16_ok;
+
             std::cout << "Position " << pos
                       << (ok ? " PASS" : " FAIL") << "\n";
+            std::cout << "FP16 position " << pos
+                      << (fp16_ok ? " PASS" : " FAIL") << "\n";
         }
 
         // Reset and repeat the same first token.
         gpu.reset();
+        gpu_fp16.reset();
         cpu.reset();
 
         Vec x = make_data(H, 1.5, 0.3);
@@ -299,8 +382,24 @@ int main() {
         reset_ok = compare(expected, actual) && reset_ok;
         all_pass &= reset_ok;
 
+        const auto x_fp16 = to_fp16(x);
+        dx_fp16.copy_from_host(
+            x_fp16.data(), x_fp16.size() * sizeof(__half));
+        gpu_fp16.forward(
+            dx_fp16.as<__half>(), dy_fp16.as<__half>());
+        std::vector<__half> actual_fp16(H);
+        dy_fp16.copy_to_host(
+            actual_fp16.data(),
+            actual_fp16.size() * sizeof(__half));
+        const bool fp16_reset_ok =
+            compare_fp16(expected, actual_fp16) &&
+            gpu_fp16.cache_length() == 1;
+        all_pass &= fp16_reset_ok;
+
         std::cout << "Reset and reuse: "
                   << (reset_ok ? "PASS" : "FAIL") << "\n";
+        std::cout << "FP16 reset and reuse: "
+                  << (fp16_reset_ok ? "PASS" : "FAIL") << "\n";
 
         std::cout << "\nFinal result: "
                   << (all_pass ? "ALL PASS" : "FAIL")

@@ -3,17 +3,34 @@
 
 #include "edgeinfer/core/cuda_buffer.h"
 
+#include <cuda_fp16.h>
+
 #include <cstddef>
+
+enum class KVCacheStorageType {
+    FP32,
+    FP16
+};
 
 class KVCache {
 public:
-    KVCache(int capacity, int kv_heads, int head_dim);
+    KVCache(
+        int capacity,
+        int kv_heads,
+        int head_dim,
+        KVCacheStorageType storage_type = KVCacheStorageType::FP32);
 
     // Input must already reside in GPU memory.
     // Layout: [tokens, kv_heads, head_dim]
     void append(
         const float* device_k,
         const float* device_v,
+        int tokens
+    );
+
+    void append_fp16(
+        const __half* device_k,
+        const __half* device_v,
         int tokens
     );
 
@@ -29,13 +46,27 @@ public:
 
     const float* values() const;
 
+    const __half* keys_fp16() const;
+
+    const __half* values_fp16() const;
+
+    KVCacheStorageType storage_type() const;
+
 private:
     static std::size_t allocation_bytes(
-        int capacity, int heads, int dim);
+        int capacity, int heads, int dim,
+        KVCacheStorageType storage_type);
+
+    void append_bytes(
+        const void* device_k,
+        const void* device_v,
+        int tokens,
+        std::size_t element_size);
 
     int capacity_;
     int kv_heads_;
     int head_dim_;
+    KVCacheStorageType storage_type_;
     int length_ = 0;
     std::size_t elements_per_token_ = 0;
 

@@ -1,5 +1,6 @@
 
 #pragma once
+#include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
 namespace edgeinfer {
@@ -35,6 +36,33 @@ void gqa_decode(
     const float* cache_k,
     const float* cache_v,
     float* output,
+    int q_heads,
+    int kv_heads,
+    int head_dim,
+    int cache_length,
+    cudaStream_t stream = nullptr
+);
+
+// FP16 storage with FP32 dot-product, softmax, and weighted-sum arithmetic.
+void gqa_prefill_fp16(
+    const __half* q,
+    const __half* cache_k,
+    const __half* cache_v,
+    __half* output,
+    int q_heads,
+    int kv_heads,
+    int head_dim,
+    int query_start,
+    int query_tokens,
+    int cache_length,
+    cudaStream_t stream = nullptr
+);
+
+void gqa_decode_fp16(
+    const __half* q,
+    const __half* cache_k,
+    const __half* cache_v,
+    __half* output,
     int q_heads,
     int kv_heads,
     int head_dim,

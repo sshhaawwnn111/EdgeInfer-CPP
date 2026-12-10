@@ -68,6 +68,27 @@ CudaBuffer upload(const std::vector<float>& values) {
     return device;
 }
 
+CudaBuffer upload_fp16(const std::vector<float>& values) {
+    std::vector<__half> half_values(values.size());
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        half_values[i] = __float2half_rn(values[i]);
+        if (!std::isfinite(__half2float(half_values[i]))) {
+            throw std::runtime_error(
+                "FP16 conversion overflow in inference weights");
+        }
+    }
+
+    CudaBuffer device(half_values.size() * sizeof(__half));
+    device.copy_from_host(
+        half_values.data(), device.size_bytes());
+    return device;
+}
+
+std::size_t element_size(ModelWeightPrecision precision) {
+    return precision == ModelWeightPrecision::FP16
+        ? sizeof(__half) : sizeof(float);
+}
+
 } // namespace
 
 class InferenceEngine::Impl {
@@ -75,32 +96,55 @@ public:
     Impl(
         const fs::path& layers_root,
         const fs::path& head_dir,
-        int max_prefill_tokens
+        int max_prefill_tokens,
+        ModelWeightPrecision precision
     )
-        : model_(
+        : precision_(precision),
+          model_(
               find_layers(layers_root),
               CONTEXT,
-              max_prefill_tokens),
-          final_norm_(upload(
-              io::TensorLoader::read_fp32(
-                  head_dir / "final_norm.bin", H))),
-          embedding_gpu_(upload(
-              io::TensorLoader::read_fp32(
-                  head_dir / "embedding.bin",
-                  static_cast<std::size_t>(V) * H))),
+              max_prefill_tokens,
+              precision),
+          final_norm_(
+              precision_ == ModelWeightPrecision::FP16
+                  ? upload_fp16(
+                        io::TensorLoader::read_fp32(
+                            head_dir / "final_norm.bin", H))
+                  : upload(
+                        io::TensorLoader::read_fp32(
+                            head_dir / "final_norm.bin", H))),
+          embedding_gpu_(
+              precision_ == ModelWeightPrecision::FP16
+                  ? upload_fp16(
+                        io::TensorLoader::read_fp32(
+                            head_dir / "embedding.bin",
+                            static_cast<std::size_t>(V) * H))
+                  : upload(
+                        io::TensorLoader::read_fp32(
+                            head_dir / "embedding.bin",
+                            static_cast<std::size_t>(V) * H))),
           prompt_embeddings_(
               static_cast<std::size_t>(CONTEXT) * H *
-              sizeof(float)),
+              element_size(precision_)),
           prompt_hidden_(
               static_cast<std::size_t>(CONTEXT) * H *
-              sizeof(float)),
-          decoder_output_(H * sizeof(float)),
-          normalized_(H * sizeof(float)),
+              element_size(precision_)),
+          decoder_output_(H * element_size(precision_)),
+          normalized_(H * element_size(precision_)),
           logits_gpu_(
               static_cast<std::size_t>(V) *
-              sizeof(float)),
-          logits_host_(V)
+              element_size(precision_)),
+          logits_host_(V),
+          logits_fp16_host_(
+              precision_ == ModelWeightPrecision::FP16
+                  ? V : 0)
     {
+        if (precision_ != ModelWeightPrecision::FP32 &&
+            precision_ != ModelWeightPrecision::FP16) {
+            throw std::invalid_argument(
+                "Invalid inference precision");
+        }
+
         // Match the default stream currently used
         // by TransformerModel and its CUDA kernels.
         head_handle_.set_stream(nullptr);
@@ -146,6 +190,48 @@ public:
             ) - logits_host_.begin());
     }
 
+    int compute_logits(const __half* hidden) {
+        if (!hidden) {
+            throw std::invalid_argument(
+                "Null FP16 hidden state");
+        }
+
+        rmsnorm_fp16(
+            hidden,
+            final_norm_.as<__half>(),
+            normalized_.as<__half>(),
+            H, 1e-6f);
+
+        linear_fp16(
+            head_handle_.get(),
+            normalized_.as<__half>(),
+            embedding_gpu_.as<__half>(),
+            logits_gpu_.as<__half>(),
+            1, H, V);
+
+        CUDA_CHECK(cudaDeviceSynchronize());
+
+        logits_gpu_.copy_to_host(
+            logits_fp16_host_.data(),
+            static_cast<std::size_t>(V) * sizeof(__half));
+
+        for (std::size_t i = 0; i < logits_fp16_host_.size(); ++i) {
+            const float value =
+                __half2float(logits_fp16_host_[i]);
+            if (!std::isfinite(value)) {
+                throw std::runtime_error(
+                    "Non-finite FP16 logits");
+            }
+            logits_host_[i] = value;
+        }
+
+        return static_cast<int>(
+            std::max_element(
+                logits_host_.begin(),
+                logits_host_.end()
+            ) - logits_host_.begin());
+    }
+
     int consume(int token_id) {
         if (token_id < 0 || token_id >= V) {
             throw std::out_of_range("Invalid token ID");
@@ -156,14 +242,22 @@ public:
                 "Maximum context length reached");
         }
 
+        if (precision_ == ModelWeightPrecision::FP16) {
+            const __half* embedding =
+                embedding_gpu_.as<__half>() +
+                static_cast<std::size_t>(token_id) * H;
+            model_.forward(
+                embedding,
+                decoder_output_.as<__half>());
+            return compute_logits(
+                decoder_output_.as<__half>());
+        }
+
         const float* embedding =
             embedding_gpu_.as<float>() +
             static_cast<std::size_t>(token_id) * H;
-
         model_.forward(
-            embedding,
-            decoder_output_.as<float>());
-
+            embedding, decoder_output_.as<float>());
         return compute_logits(decoder_output_.as<float>());
     }
 
@@ -217,31 +311,51 @@ public:
                     std::chrono::steady_clock::now();
             }
 
-            for (std::size_t i = 0; i < prompt.size(); ++i) {
-                const float* embedding =
-                    embedding_gpu_.as<float>() +
-                    static_cast<std::size_t>(prompt[i]) * H;
-                float* destination =
-                    prompt_embeddings_.as<float>() + i * H;
-
-                CUDA_CHECK(cudaMemcpy(
-                    destination,
-                    embedding,
-                    H * sizeof(float),
-                    cudaMemcpyDeviceToDevice));
-            }
-
             const int prompt_tokens =
                 static_cast<int>(prompt.size());
-            model_.prefill(
-                prompt_embeddings_.as<float>(),
-                prompt_hidden_.as<float>(),
-                prompt_tokens);
+            if (precision_ == ModelWeightPrecision::FP16) {
+                for (std::size_t i = 0; i < prompt.size(); ++i) {
+                    const __half* embedding =
+                        embedding_gpu_.as<__half>() +
+                        static_cast<std::size_t>(prompt[i]) * H;
+                    __half* destination =
+                        prompt_embeddings_.as<__half>() + i * H;
+                    CUDA_CHECK(cudaMemcpy(
+                        destination, embedding,
+                        H * sizeof(__half),
+                        cudaMemcpyDeviceToDevice));
+                }
 
-            const float* final_prompt_hidden =
-                prompt_hidden_.as<float>() +
-                static_cast<std::size_t>(prompt_tokens - 1) * H;
-            next_id = compute_logits(final_prompt_hidden);
+                model_.prefill(
+                    prompt_embeddings_.as<__half>(),
+                    prompt_hidden_.as<__half>(),
+                    prompt_tokens);
+                const __half* final_prompt_hidden =
+                    prompt_hidden_.as<__half>() +
+                    static_cast<std::size_t>(prompt_tokens - 1) * H;
+                next_id = compute_logits(final_prompt_hidden);
+            } else {
+                for (std::size_t i = 0; i < prompt.size(); ++i) {
+                    const float* embedding =
+                        embedding_gpu_.as<float>() +
+                        static_cast<std::size_t>(prompt[i]) * H;
+                    float* destination =
+                        prompt_embeddings_.as<float>() + i * H;
+                    CUDA_CHECK(cudaMemcpy(
+                        destination, embedding,
+                        H * sizeof(float),
+                        cudaMemcpyDeviceToDevice));
+                }
+
+                model_.prefill(
+                    prompt_embeddings_.as<float>(),
+                    prompt_hidden_.as<float>(),
+                    prompt_tokens);
+                const float* final_prompt_hidden =
+                    prompt_hidden_.as<float>() +
+                    static_cast<std::size_t>(prompt_tokens - 1) * H;
+                next_id = compute_logits(final_prompt_hidden);
+            }
 
             result.push_back(next_id);
 
@@ -293,9 +407,14 @@ public:
         return model_.cache_length();
     }
 
+    ModelWeightPrecision precision() const {
+        return precision_;
+    }
+
 private:
     // Declare the model before dependent storage so
     // its destructor runs after other members.
+    ModelWeightPrecision precision_;
     TransformerModel model_;
 
     CublasHandle head_handle_;
@@ -313,15 +432,18 @@ private:
     CudaBuffer logits_gpu_;
 
     std::vector<float> logits_host_;
+    std::vector<__half> logits_fp16_host_;
 };
 
 InferenceEngine::InferenceEngine(
     const fs::path& layers_root,
     const fs::path& model_head_dir,
-    int max_prefill_tokens
+    int max_prefill_tokens,
+    ModelWeightPrecision precision
 )
     : impl_(std::make_unique<Impl>(
-          layers_root, model_head_dir, max_prefill_tokens))
+          layers_root, model_head_dir,
+          max_prefill_tokens, precision))
 {
 }
 
@@ -351,6 +473,10 @@ void InferenceEngine::reset() {
 
 int InferenceEngine::cache_length() const {
     return impl_->cache_length();
+}
+
+ModelWeightPrecision InferenceEngine::precision() const {
+    return impl_->precision();
 }
 
 } // namespace edgeinfer

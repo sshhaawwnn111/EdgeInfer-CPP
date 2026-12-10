@@ -28,6 +28,42 @@ std::vector<float> make_data(int size, float phase) {
     return values;
 }
 
+std::vector<__half> to_fp16(const std::vector<float>& values) {
+    std::vector<__half> result(values.size());
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        result[i] = __float2half(values[i]);
+    }
+    return result;
+}
+
+bool compare_fp16(
+    const std::vector<float>& expected,
+    const std::vector<__half>& actual,
+    const char* name)
+{
+    if (expected.size() != actual.size()) return false;
+
+    double max_error = 0.0;
+    int failures = 0;
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        const float value = __half2float(actual[i]);
+        const double error =
+            std::abs(double(value) - expected[i]);
+        const double tolerance =
+            2e-3 + 2e-3 * std::abs(expected[i]);
+        max_error = std::max(max_error, error);
+        if (!std::isfinite(value) || error > tolerance) {
+            ++failures;
+        }
+    }
+
+    const bool passed = failures == 0;
+    std::cout << name << " max_error=" << max_error
+              << " failures=" << failures << " "
+              << (passed ? "PASS" : "FAIL") << "\n";
+    return passed;
+}
+
 std::vector<float> cpu_gqa_prefill(
     const std::vector<float>& q,
     const std::vector<float>& k,
@@ -131,6 +167,75 @@ int main() {
         std::cout << "Batched causal GQA max_error="
                   << max_error << " "
                   << (passed ? "PASS" : "FAIL") << "\n";
+
+        auto q_fp16 = to_fp16(q);
+        auto k_fp16 = to_fp16(k);
+        auto v_fp16 = to_fp16(v);
+        CudaBuffer dq_fp16(q_fp16.size() * sizeof(__half));
+        CudaBuffer dk_fp16(k_fp16.size() * sizeof(__half));
+        CudaBuffer dv_fp16(v_fp16.size() * sizeof(__half));
+        CudaBuffer output_fp16(expected.size() * sizeof(__half));
+        dq_fp16.copy_from_host(
+            q_fp16.data(), q_fp16.size() * sizeof(__half));
+        dk_fp16.copy_from_host(
+            k_fp16.data(), k_fp16.size() * sizeof(__half));
+        dv_fp16.copy_from_host(
+            v_fp16.data(), v_fp16.size() * sizeof(__half));
+
+        edgeinfer::gqa_prefill_fp16(
+            dq_fp16.as<__half>(),
+            dk_fp16.as<__half>(),
+            dv_fp16.as<__half>(),
+            output_fp16.as<__half>(),
+            Q_HEADS,
+            KV_HEADS,
+            HEAD_DIM,
+            QUERY_START,
+            QUERY_TOKENS,
+            CACHE_LENGTH);
+
+        std::vector<__half> actual_fp16(expected.size());
+        output_fp16.copy_to_host(
+            actual_fp16.data(),
+            actual_fp16.size() * sizeof(__half));
+        passed &= compare_fp16(
+            expected, actual_fp16, "FP16 Batched causal GQA");
+
+        const std::size_t last_query_offset =
+            static_cast<std::size_t>(QUERY_TOKENS - 1) *
+            Q_HEADS * HEAD_DIM;
+        std::vector<__half> last_query_fp16(
+            q_fp16.begin() + last_query_offset,
+            q_fp16.end());
+        CudaBuffer dlast_query(
+            last_query_fp16.size() * sizeof(__half));
+        CudaBuffer decode_output(
+            Q_HEADS * HEAD_DIM * sizeof(__half));
+        dlast_query.copy_from_host(
+            last_query_fp16.data(),
+            last_query_fp16.size() * sizeof(__half));
+
+        edgeinfer::gqa_decode_fp16(
+            dlast_query.as<__half>(),
+            dk_fp16.as<__half>(),
+            dv_fp16.as<__half>(),
+            decode_output.as<__half>(),
+            Q_HEADS,
+            KV_HEADS,
+            HEAD_DIM,
+            CACHE_LENGTH);
+
+        std::vector<float> decode_expected(
+            expected.end() - Q_HEADS * HEAD_DIM,
+            expected.end());
+        std::vector<__half> decode_actual(
+            Q_HEADS * HEAD_DIM);
+        decode_output.copy_to_host(
+            decode_actual.data(),
+            decode_actual.size() * sizeof(__half));
+        passed &= compare_fp16(
+            decode_expected, decode_actual, "FP16 GQA decode");
+
         return passed ? 0 : 1;
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << "\n";

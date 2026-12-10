@@ -344,7 +344,7 @@ The benchmark was repeated with maximum prefill chunk sizes of 32, 64, and 128 t
   - GPU: RTX 4050 Laptop GPU. Precision: FP32. CUDA/library versions and commit SHA: not recorded with these runs.
 
 
-### M16
+### M16 — Identify Memory-Bound Decode Stage and next optimization (2026-12-09)
 Turns out the synchronization isn't the problem, from nsight systems GUI, GPU is now compute bound, so reducing synchronization is not going to help much.
 
 #### Nsight Compute: Decode GEMV bandwidth and occupancy
@@ -371,6 +371,87 @@ sudo ncu --metrics \
 - **Takeaway:** prioritize data movement and small-grid utilization for decode GEMV work; reducing synchronization alone is unlikely to address these measured kernel bottlenecks. Prefill and decode can have different bottlenecks, so profile them separately.
 
 
+
+### M17 — FP16 Mixed-Precision Inference & Tensor Core Acceleration (2026-12-10)
+
+#### Nsight Profiling
+
+![alt text](benchmarks/profiles/images/m17_nsys_profile.png)
+
+Profile the FP16 generation run, import the Qdstrm trace as a workaround, then collect CUDA API, GPU kernel, and GPU memory summaries:
+
+```bash
+nsys profile \
+  --trace=cuda,nvtx,cublas \
+  --capture-range=cudaProfilerApi \
+  --sample=none \
+  --force-overwrite=true \
+  --output=benchmarks/profiles/edgeinfer_fp16_32 \
+  ./build/benchmarks/benchmark_generate \
+    data/qwen2.5-0.5b \
+    data/qwen2.5-0.5b/model_head_data \
+    data/qwen2.5-0.5b/long_context/32 \
+    1 fp16
+
+/usr/lib/nsight-systems/host-linux-x64/QdstrmImporter \
+  benchmarks/profiles/edgeinfer_fp16_32.qdstrm
+
+nsys stats \
+  --report cuda_api_sum \
+  --report cuda_gpu_kern_sum \
+  --report cuda_gpu_mem_time_sum \
+  benchmarks/profiles/edgeinfer_fp16_32.nsys-rep
+```
+
+- **Benchmark summary**
+
+Each run used a maximum prefill chunk size of 16, generated 8 tokens over 5 timed repeats, and passed generation correctness. All **15/15 trials passed** across prompt lengths 32, 64, and 120.
+
+| Prompt tokens | Model load (ms) | Median prefill + first-token (ms) | Mean decode, 7 tokens (ms) | Median decode (ms) | P95 decode (ms) | Decode-only TPS |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 1820.858 | 14.280 | 55.912 | 55.600 | 59.785 | 125.900 |
+| 64 | 1740.749 | 26.265 | 58.772 | 56.427 | 67.572 | 124.053 |
+| 120 | 1776.340 | 55.082 | 64.447 | 64.142 | 65.326 | 109.132 |
+
+| Prompt tokens | Mean end-to-end (ms) | Median end-to-end (ms) | P95 end-to-end (ms) | End-to-end TPS |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 69.993 | 69.950 | 75.328 | 114.368 |
+| 64 | 86.875 | 82.700 | 98.154 | 96.735 |
+| 120 | 119.676 | 119.711 | 120.514 | 66.827 |
+
+| Prompt tokens | GPU free before model load (MiB) | GPU free after model load (MiB) | GPU free after runs (MiB) | Decrease during model load (MiB) |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 5670.938 | 4568.938 | 4562.938 | 1102.000 |
+| 64 | 5671.000 | 4569.000 | 4563.000 | 1102.000 |
+| 120 | 5671.000 | 4569.000 | 4563.000 | 1102.000 |
+
+- **Core evidence:**
+  - For the 32-token prompt, compared with the recorded FP32 baseline, FP16 used **47.2% less GPU memory**, delivered **1.58x decode-only TPS**, and reduced median prefill + first-token latency by **2.04x**.
+- **Architecture decision:**
+  - Use FP16 (`__half`) for model weights, activations, KV cache, embeddings, and LM Head output; retain FP32 accumulation in cuBLAS GEMV/GEMM and FP32 arithmetic/reductions in the custom operators. Greedy generated IDs matched the reference in all benchmark trials.
+- **Pitfall / lesson:**
+  - Model load took **1740.749–1820.858 ms** because FP32 weight files are converted to FP16 during loading. Startup cost is separate from measured generation latency and remains a potential optimization.
+- **Reproduce:**
+  ```bash
+  ./build/benchmarks/benchmark_generate \
+    data/qwen2.5-0.5b \
+    data/qwen2.5-0.5b/model_head_data \
+    data/qwen2.5-0.5b/long_context/32 \
+    5 fp16
+
+  ./build/benchmarks/benchmark_generate \
+    data/qwen2.5-0.5b \
+    data/qwen2.5-0.5b/model_head_data \
+    data/qwen2.5-0.5b/long_context/64 \
+    5 fp16
+
+  ./build/benchmarks/benchmark_generate \
+    data/qwen2.5-0.5b \
+    data/qwen2.5-0.5b/model_head_data \
+    data/qwen2.5-0.5b/long_context/120 \
+    5 fp16
+  ```
+  GPU: RTX 4050 Laptop GPU. Precision: FP16 mixed precision. CUDA/library versions and commit SHA: not recorded.
 
 
 ## Next experiment / entry template

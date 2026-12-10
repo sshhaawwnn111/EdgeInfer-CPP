@@ -1,6 +1,8 @@
 
 #pragma once
 
+#include "edgeinfer/runtime/model_weights.h"
+
 #include <filesystem>
 #include <memory>
 #include <vector>
@@ -17,7 +19,7 @@ struct GenerationResult {
     GenerationTimings timings;
 };
 
-// Qwen2.5-0.5B FP32 inference engine.
+// Qwen2.5-0.5B mixed-precision inference engine.
 // Single-sequence, greedy decoding with chunked prompt prefill.
 //
 // Current limitations:
@@ -34,7 +36,9 @@ public:
     InferenceEngine(
         const std::filesystem::path& layers_root,
         const std::filesystem::path& model_head_dir,
-        int max_prefill_tokens = 16
+        int max_prefill_tokens = 16,
+        ModelWeightPrecision precision =
+            ModelWeightPrecision::FP32
     );
 
     ~InferenceEngine();
@@ -67,6 +71,8 @@ public:
     void reset();
 
     int cache_length() const;
+
+    ModelWeightPrecision precision() const;
 
 private:
     // PImpl: CUDA/cuBLAS details stay private.

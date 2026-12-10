@@ -44,6 +44,38 @@ bool verify(
     return true;
 }
 
+bool verify_fp16(
+    const KVCache& cache,
+    const std::vector<__half>& expected_k,
+    const std::vector<__half>& expected_v
+) {
+    size_t n = static_cast<size_t>(cache.length()) * ELEMENTS;
+    if (expected_k.size() != n || expected_v.size() != n) {
+        return false;
+    }
+
+    std::vector<__half> actual_k(n), actual_v(n);
+    const size_t bytes = n * sizeof(__half);
+    CUDA_CHECK(cudaMemcpy(
+        actual_k.data(), cache.keys_fp16(),
+        bytes, cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(
+        actual_v.data(), cache.values_fp16(),
+        bytes, cudaMemcpyDeviceToHost));
+
+    for (size_t i = 0; i < n; ++i) {
+        if (!std::isfinite(__half2float(actual_k[i])) ||
+            !std::isfinite(__half2float(actual_v[i])) ||
+            __half2float(actual_k[i]) !=
+                __half2float(expected_k[i]) ||
+            __half2float(actual_v[i]) !=
+                __half2float(expected_v[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void append_test_data(
     KVCache& cache,
     int tokens,
@@ -70,6 +102,38 @@ void append_test_data(
     cache.append(
         device_k.as<float>(),
         device_v.as<float>(),
+        tokens);
+
+    expected_k.insert(expected_k.end(), k.begin(), k.end());
+    expected_v.insert(expected_v.end(), v.begin(), v.end());
+}
+
+void append_test_data_fp16(
+    KVCache& cache,
+    int tokens,
+    int seed,
+    std::vector<__half>& expected_k,
+    std::vector<__half>& expected_v
+) {
+    const size_t n = static_cast<size_t>(tokens) * ELEMENTS;
+    const size_t bytes = n * sizeof(__half);
+    std::vector<__half> k(n), v(n);
+
+    for (size_t i = 0; i < n; ++i) {
+        k[i] = __float2half(
+            seed + static_cast<float>(i) * 0.001f);
+        v[i] = __float2half(
+            -seed - static_cast<float>(i) * 0.002f);
+    }
+
+    CudaBuffer device_k(bytes);
+    CudaBuffer device_v(bytes);
+    device_k.copy_from_host(k.data(), bytes);
+    device_v.copy_from_host(v.data(), bytes);
+
+    cache.append_fp16(
+        device_k.as<__half>(),
+        device_v.as<__half>(),
         tokens);
 
     expected_k.insert(expected_k.end(), k.begin(), k.end());
@@ -174,6 +238,73 @@ int main() {
 
         std::cout << "Cache address stable: "
                   << (address_ok ? "PASS" : "FAIL")
+                  << "\n";
+
+        KVCache fp16_cache(
+            CAPACITY, HEADS, DIM, KVCacheStorageType::FP16);
+        const __half* original_fp16_k =
+            fp16_cache.keys_fp16();
+        const __half* original_fp16_v =
+            fp16_cache.values_fp16();
+        std::vector<__half> expected_fp16_k;
+        std::vector<__half> expected_fp16_v;
+
+        append_test_data_fp16(
+            fp16_cache, 4, 600,
+            expected_fp16_k, expected_fp16_v);
+        bool fp16_prefill_ok =
+            fp16_cache.storage_type() == KVCacheStorageType::FP16 &&
+            fp16_cache.length() == 4 &&
+            verify_fp16(
+                fp16_cache, expected_fp16_k, expected_fp16_v);
+        ok &= fp16_prefill_ok;
+        std::cout << "FP16 prefill: "
+                  << (fp16_prefill_ok ? "PASS" : "FAIL")
+                  << "\n";
+
+        for (int step = 0; step < 3; ++step) {
+            append_test_data_fp16(
+                fp16_cache, 1, 700 + step,
+                expected_fp16_k, expected_fp16_v);
+        }
+        bool fp16_decode_ok =
+            fp16_cache.length() == 7 &&
+            verify_fp16(
+                fp16_cache, expected_fp16_k, expected_fp16_v);
+        ok &= fp16_decode_ok;
+        std::cout << "FP16 decode appends: "
+                  << (fp16_decode_ok ? "PASS" : "FAIL")
+                  << "\n";
+
+        bool wrong_fp32_access_rejected = false;
+        try {
+            static_cast<void>(fp16_cache.keys());
+        } catch (const std::logic_error&) {
+            wrong_fp32_access_rejected = true;
+        }
+        ok &= wrong_fp32_access_rejected;
+        std::cout << "FP16 type-safe access: "
+                  << (wrong_fp32_access_rejected
+                          ? "PASS" : "FAIL")
+                  << "\n";
+
+        fp16_cache.reset();
+        expected_fp16_k.clear();
+        expected_fp16_v.clear();
+        append_test_data_fp16(
+            fp16_cache, 2, 800,
+            expected_fp16_k, expected_fp16_v);
+        bool fp16_reset_ok =
+            fp16_cache.length() == 2 &&
+            verify_fp16(
+                fp16_cache, expected_fp16_k, expected_fp16_v);
+        bool fp16_address_ok =
+            fp16_cache.keys_fp16() == original_fp16_k &&
+            fp16_cache.values_fp16() == original_fp16_v;
+        ok &= fp16_reset_ok && fp16_address_ok;
+        std::cout << "FP16 reset/reuse: "
+                  << (fp16_reset_ok && fp16_address_ok
+                          ? "PASS" : "FAIL")
                   << "\n";
 
         std::cout << "\nFinal result: "

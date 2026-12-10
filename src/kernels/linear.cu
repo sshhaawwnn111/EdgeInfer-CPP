@@ -63,4 +63,58 @@ void linear_fp32(
     );
 }
 
+void linear_fp16(
+    cublasHandle_t handle,
+    const __half* x,
+    const __half* weight,
+    __half* output,
+    int tokens,
+    int in_features,
+    int out_features
+) {
+    if (!handle || !x || !weight || !output ||
+        tokens <= 0 ||
+        in_features <= 0 ||
+        out_features <= 0) {
+        throw std::invalid_argument(
+            "Invalid FP16 Linear arguments"
+        );
+    }
+
+    const float alpha = 1.0f;
+    const float beta = 0.0f;
+
+    check_cublas(
+        cublasGemmEx(
+            handle,                       // cuBLAS context
+            CUBLAS_OP_T,                  // transpose A (weight)
+            CUBLAS_OP_N,                  // do not transpose B (input)
+
+            out_features,                 // m: output features
+            tokens,                       // n: number of tokens
+            in_features,                  // k: reduction dimension
+
+            &alpha,
+
+            weight,                       // A: [in_features, out_features] in column-major view
+            CUDA_R_16F,                   // A element type
+            in_features,                  // lda: leading dimension of A
+
+            x,                            // B: [in_features, tokens] in column-major view
+            CUDA_R_16F,                   // B element type
+            in_features,                  // ldb: leading dimension of B
+
+            &beta,
+            
+            output,                       // C: [out_features, tokens] in column-major view
+            CUDA_R_16F,                   // C / output element type
+            out_features,                 // ldc: leading dimension of C
+
+            CUBLAS_COMPUTE_32F,           // FP32 compute / accumulation precision
+            CUBLAS_GEMM_DEFAULT_TENSOR_OP // let cuBLAS select a Tensor Core-capable algorithm
+        ),
+        "cublasGemmEx"
+    );
+}
+
 }

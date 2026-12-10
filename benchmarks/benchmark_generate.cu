@@ -29,11 +29,12 @@ constexpr int MAX_PREFILL_TOKENS = 16;
 
 int main(int argc, char** argv) {
     try {
-        if (argc < 4 || argc > 5) {
+        if (argc < 4 || argc > 6) {
             std::cerr
                 << "Usage: benchmark_generate "
                 << "<model_root> <head_dir> "
-                << "<reference_dir> [repeats]\n";
+                << "<reference_dir> [repeats] "
+                << "[fp32|fp16]\n";
             return 1;
         }
 
@@ -42,8 +43,10 @@ int main(int argc, char** argv) {
         const fs::path reference_dir = argv[3];
 
         int repeats = 5;
+        edgeinfer::ModelWeightPrecision precision =
+            edgeinfer::ModelWeightPrecision::FP32;
 
-        if (argc == 5) {
+        if (argc >= 5) {
             const std::string arg = argv[4];
             size_t consumed = 0;
             // consumed will be set to the number of characters processed by std::stoi.
@@ -53,6 +56,20 @@ int main(int argc, char** argv) {
             if (consumed != arg.size()) {
                 throw std::invalid_argument(
                     "Invalid repeats argument");
+            }
+        }
+
+        if (argc == 6) {
+            const std::string arg = argv[5];
+            if (arg == "fp32") {
+                precision =
+                    edgeinfer::ModelWeightPrecision::FP32;
+            } else if (arg == "fp16") {
+                precision =
+                    edgeinfer::ModelWeightPrecision::FP16;
+            } else {
+                throw std::invalid_argument(
+                    "precision must be fp32 or fp16");
             }
         }
 
@@ -92,7 +109,8 @@ int main(int argc, char** argv) {
         auto load_start = Clock::now();
 
         InferenceEngine engine(
-            model_root, head_dir, MAX_PREFILL_TOKENS);
+            model_root, head_dir, MAX_PREFILL_TOKENS,
+            precision);
 
         CUDA_CHECK(cudaDeviceSynchronize());
         auto load_end = Clock::now();
@@ -209,7 +227,10 @@ int main(int argc, char** argv) {
             / MIB;
 
         std::cout
-            << "\n=== EdgeInfer FP32 Baseline ===\n"
+            << "\n=== EdgeInfer "
+            << (precision == edgeinfer::ModelWeightPrecision::FP16
+                    ? "FP16" : "FP32")
+            << " Benchmark ===\n"
             << "Prompt tokens: " << prompt.size() << "\n"
             << "Max prefill tokens per chunk: "
             << MAX_PREFILL_TOKENS << "\n"

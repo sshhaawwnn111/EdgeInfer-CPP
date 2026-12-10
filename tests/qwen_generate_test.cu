@@ -86,6 +86,51 @@ int main(int argc, char** argv) {
             << (reset_ok ? "PASS" : "FAIL")
             << "\n";
 
+        edgeinfer::InferenceEngine fp16_engine(
+            layers_root,
+            head_dir,
+            2,
+            edgeinfer::ModelWeightPrecision::FP16);
+        const auto fp16_actual = fp16_engine.generate(
+            prompt,
+            static_cast<int>(expected.size()));
+        bool fp16_passed =
+            fp16_engine.precision() ==
+                edgeinfer::ModelWeightPrecision::FP16 &&
+            fp16_actual == expected;
+
+        const int fp16_expected_cache =
+            static_cast<int>(
+                prompt.size() + expected.size() - 1);
+        fp16_passed = fp16_passed &&
+            fp16_engine.cache_length() == fp16_expected_cache;
+
+        std::cout << "\nFP16 generation:\n";
+        for (std::size_t i = 0; i < fp16_actual.size(); ++i) {
+            const bool matched =
+                i < expected.size() &&
+                fp16_actual[i] == expected[i];
+            std::cout
+                << "Step " << i
+                << " HF=" << expected.at(i)
+                << " GPU=" << fp16_actual[i]
+                << (matched ? " PASS" : " FAIL")
+                << "\n";
+        }
+
+        fp16_engine.reset();
+        const bool fp16_reset_ok =
+            fp16_engine.cache_length() == 0;
+        fp16_passed = fp16_passed && fp16_reset_ok;
+        passed = passed && fp16_passed;
+
+        std::cout << "FP16 cache reset: "
+                  << (fp16_reset_ok ? "PASS" : "FAIL")
+                  << "\n";
+        std::cout << "FP16 generation result: "
+                  << (fp16_passed ? "PASS" : "FAIL")
+                  << "\n";
+
         std::cout
             << "\nFinal result: "
             << (passed ? "ALL PASS" : "FAIL")
