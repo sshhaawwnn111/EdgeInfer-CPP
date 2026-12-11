@@ -97,12 +97,34 @@ public:
             return weights_.at(i).as<float>();
         };
 
-        // weight manages the lifetime of the GPU buffers, DecoderWeights just points to them.
+        auto fuse = [&](size_t first, size_t count) {
+            std::size_t elements = 0;
+            for (std::size_t i = first; i < first + count; ++i) {
+                elements += SPECS[i].elements;
+            }
+            CudaBuffer fused(elements * sizeof(float));
+            std::size_t offset = 0;
+            for (std::size_t i = first; i < first + count; ++i) {
+                const std::size_t bytes =
+                    SPECS[i].elements * sizeof(float);
+                CUDA_CHECK(cudaMemcpy(
+                    fused.as<float>() + offset,
+                    weights_[i].as<float>(),
+                    bytes,
+                    cudaMemcpyDeviceToDevice));
+                offset += SPECS[i].elements;
+            }
+            return fused;
+        };
+        fused_qkv_ = fuse(2, 3);
+        fused_bias_ = fuse(6, 3);
+        fused_gate_up_ = fuse(9, 2);
+
+        // Keep both the source buffers and fused storage alive for the layer.
         edgeinfer::DecoderWeights w{
             ptr(0), ptr(1),
-            ptr(2), ptr(3), ptr(4), ptr(5),
-            ptr(6), ptr(7), ptr(8),
-            ptr(9), ptr(10), ptr(11)
+            fused_qkv_.as<float>(), fused_bias_.as<float>(),
+            ptr(5), fused_gate_up_.as<float>(), ptr(11)
         };
 
         decoder_ = std::make_unique<edgeinfer::DecoderLayer>(
@@ -110,7 +132,7 @@ public:
     }
 
     void forward(const float* x, float* output) {
-        decoder_->forward(x, output);
+        decoder_->forward(x, output, 1, true);
     }
 
     void reset() {
@@ -124,6 +146,9 @@ public:
 private:
     // Keep buffers alive while decoder_ exists.
     std::vector<CudaBuffer> weights_;
+    CudaBuffer fused_qkv_;
+    CudaBuffer fused_bias_;
+    CudaBuffer fused_gate_up_;
     std::unique_ptr<edgeinfer::DecoderLayer> decoder_;
 };
 

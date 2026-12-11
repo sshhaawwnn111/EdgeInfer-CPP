@@ -7,43 +7,19 @@
 
 namespace edgeinfer {
 
-// All weights are borrowed GPU FP32 pointers.
-// The caller must keep them alive longer than this layer.
-struct DecoderWeights {
-    const float* input_norm;
-    const float* post_norm;
-
-    const float* wq;
-    const float* wk;
-    const float* wv;
-    const float* wo;
-
-    const float* bq;
-    const float* bk;
-    const float* bv;
-
-    const float* w_gate;
-    const float* w_up;
-    const float* w_down;
+template <typename T>
+struct DecoderWeightsT {
+    const T* input_norm;
+    const T* post_norm;
+    const T* wqkv;
+    const T* bqkv;
+    const T* wo;
+    const T* w_gate_up;
+    const T* w_down;
 };
 
-struct DecoderWeightsFP16 {
-    const __half* input_norm;
-    const __half* post_norm;
-
-    const __half* wq;
-    const __half* wk;
-    const __half* wv;
-    const __half* wo;
-
-    const __half* bq;
-    const __half* bk;
-    const __half* bv;
-
-    const __half* w_gate;
-    const __half* w_up;
-    const __half* w_down;
-};
+using DecoderWeights = DecoderWeightsT<float>;
+using DecoderWeightsFP16 = DecoderWeightsT<__half>;
 
 class DecoderLayer {
 public:
@@ -76,28 +52,33 @@ public:
     DecoderLayer(const DecoderLayer&) = delete;
     DecoderLayer& operator=(const DecoderLayer&) = delete;
 
-    // Input/output: GPU FP32 [896].
-    // One token per call.
-    void forward(const float* x, float* output);
+    // Input/output: GPU [tokens, 896]. Decode requires tokens == 1;
+    // prefill applies causal attention to the appended token batch.
+    void forward(
+        const float* x,
+        float* output,
+        int tokens,
+        bool decode);
 
-    // Input/output: GPU FP16 [896].
-    void forward(const __half* x, __half* output);
-
-    // Input/output: GPU FP32 [tokens, 896].
-    // tokens must not exceed the configured prefill chunk size.
-    void prefill(const float* x, float* output, int tokens);
-
-    // Input/output: GPU FP16 [tokens, 896].
-    void prefill(
+    void forward(
         const __half* x,
         __half* output,
-        int tokens);
+        int tokens,
+        bool decode);
 
     void reset();
 
     int cache_length() const;
 
 private:
+    template <typename T>
+    void run(
+        const T* x,
+        T* output,
+        int tokens,
+        const DecoderWeightsT<T>& weights,
+        bool decode);
+
     cublasHandle_t handle_;
     DecoderWeights weights_{};
     DecoderWeightsFP16 weights_fp16_{};
@@ -110,7 +91,6 @@ private:
     CudaBuffer hidden_;
     CudaBuffer mlp_norm_;
     CudaBuffer gate_;
-    CudaBuffer up_;
     CudaBuffer activated_;
     CudaBuffer mlp_out_;
 };

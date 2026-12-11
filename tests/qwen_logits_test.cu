@@ -240,7 +240,9 @@ int main(int argc, char** argv) {
             // 1. Complete 24-layer Decoder Stack.
             model.forward(
                 dx.as<float>(),
-                ddecoder.as<float>()
+                ddecoder.as<float>(),
+                1,
+                true
             );
 
             // 2. Final Qwen RMSNorm.
@@ -248,7 +250,7 @@ int main(int argc, char** argv) {
                 ddecoder.as<float>(),
                 dnorm.as<float>(),
                 dnormalized.as<float>(),
-                H, 1e-6f
+                1, H, 1e-6f
             );
 
             // 3. Tied embedding = LM Head.

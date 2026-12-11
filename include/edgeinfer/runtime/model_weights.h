@@ -15,9 +15,10 @@ enum class ModelWeightPrecision {
     FP16
 };
 
-// Owns all 12 GPU tensors for one decoder layer.
+// Owns one decoder layer's GPU weights. QKV and Gate-Up weights are fused
+// during loading and exposed only through fused pointers.
 //
-// DecoderWeights / DecoderWeightsFP16 are non-owning views.
+// DecoderWeights / DecoderWeightsFP16 are non-owning fused views.
 // Keep ModelWeights alive while DecoderLayer uses it.
 class ModelWeights {
 public:

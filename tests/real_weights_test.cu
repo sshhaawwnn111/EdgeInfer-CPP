@@ -189,18 +189,21 @@ int main(int argc, char** argv) {
         edgeinfer::ModelWeights fp16_weights(
             directory, edgeinfer::ModelWeightPrecision::FP16);
         const auto fp16_view = fp16_weights.view_fp16();
+        const __half* qkv = fp16_view.wqkv;
+        const __half* qkv_bias = fp16_view.bqkv;
+        const __half* gate_up = fp16_view.w_gate_up;
         const std::array<const __half*, 12> fp16_tensors{{
             fp16_view.input_norm,
             fp16_view.post_norm,
-            fp16_view.wq,
-            fp16_view.wk,
-            fp16_view.wv,
+            qkv,
+            qkv + H * H,
+            qkv + H * H + K * H,
             fp16_view.wo,
-            fp16_view.bq,
-            fp16_view.bk,
-            fp16_view.bv,
-            fp16_view.w_gate,
-            fp16_view.w_up,
+            qkv_bias,
+            qkv_bias + H,
+            qkv_bias + H + K,
+            gate_up,
+            gate_up + M * H,
             fp16_view.w_down
         }};
 

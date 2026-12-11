@@ -479,6 +479,63 @@ Each run used a maximum prefill chunk size of 16, generated 8 tokens over 5 time
   GPU: RTX 4050 Laptop GPU. Precision: FP16 mixed precision. CUDA/library versions and commit SHA: not recorded.
 
 
+### M18 — Unified Decode/Prefill Dispatch & FP16 Context-Length Benchmarks (2026-12-12)
+
+#### Nsight Profiling
+
+![alt text](benchmarks/profiles/images/m18_nsys_profile.png)
+
+**Benchmark summary**
+
+All runs used FP16, a maximum prefill chunk size of 16, 8 generated tokens, and 5 repeats. All **15/15 trials passed** generation correctness.
+
+| Prompt tokens | Model load (ms) | Median prefill + first-token (ms) | Mean decode, 7 tokens (ms) | Median decode (ms) | P95 decode (ms) | Decode-only TPS |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 2161.667 | 13.743 | 53.479 | 52.343 | 56.842 | 133.732 |
+| 64 | 2192.753 | 26.938 | 59.049 | 58.976 | 65.359 | 118.692 |
+| 120 | 2148.428 | 54.756 | 63.486 | 62.683 | 66.186 | 111.673 |
+
+| Prompt tokens | Mean end-to-end (ms) | Median end-to-end (ms) | P95 end-to-end (ms) | End-to-end TPS |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 67.253 | 66.095 | 71.151 | 121.039 |
+| 64 | 86.148 | 84.821 | 95.699 | 94.317 |
+| 120 | 119.786 | 117.447 | 128.772 | 68.116 |
+
+| Prompt tokens | GPU free before model load (MiB) | GPU free after model load (MiB) | GPU free after runs (MiB) | Decrease during model load (MiB) |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 5642.188 | 4588.188 | 4582.188 | 1054.000 |
+| 64 | 5642.188 | 4588.188 | 4582.188 | 1054.000 |
+| 120 | 5642.188 | 4588.188 | 4582.188 | 1054.000 |
+
+- **Core evidence:**
+  - **End-to-End & Memory:** Compared with M17 unfused FP16, short-prompt (`32`) decode-only TPS increased by **+6.2%** (`125.900 -> 133.732 TPS`), end-to-end TPS rose to **121.039 TPS**, and model load VRAM footprint dropped by **48 MiB** (`1102 -> 1054 MiB`) after removing duplicate intermediate buffers.
+  - **Nsight Systems (`edgeinfer_weight_fuse_32.nsys-rep`, `prompt_len=32`):** Total CUDA kernel launches reduced to **2,872** (`2,504` `cudaLaunchKernel` + `368` `cuLaunchKernel`, `8.40 ms` host launch time), eliminating 72 per-step projection launches across the 24 layers.
+  - **Nsight Compute (`ncu`) Hardware Verification (Decode `M=1`):**
+    - Fused $W_{QKV}$ (`[1152, 896]`): Grid expanded from `(32, 1, 1)` (unfused $W_K/W_V$) to **`(288, 1, 1)`**, raising DRAM throughput from **23.0%–23.5%** to **52.29%–53.22%** (SM throughput `31.28%–31.76%`).
+    - Fused $W_{\text{gate\_up}}$ (`[9728, 896]`): Reached **93.13% DRAM throughput** vs. **22.08% SM throughput** (`Grid (8, 38, 1)`), confirming large decode projections remain strictly memory-bandwidth-bound near RTX 4050's 192 GB/s peak.
+- **Architecture decision:**
+  - Unified separate prefill and decode execution pipelines into a single `forward(..., tokens, is_decode)` codepath (treating decode as `tokens=1` without causal masking) and retired legacy unfused projection paths.
+  - Concatenated $W_Q, W_K, W_V$ (and their biases) into contiguous $W_{QKV}$ (`[1152, 896]`) and $W_{\text{gate}}, W_{\text{up}}$ into $W_{\text{gate\_up}}$ (`[9728, 896]`) at model load time.
+- **Lesson:**
+  - Weight fusion eliminates SM under-occupancy (wave quantization) on small $W_K/W_V$ matrices and cuts 72 kernel launches per forward pass, but yields moderate end-to-end decode gains (~2%–6%) because total FP16 weight bytes streamed from VRAM remain unchanged under a memory-bandwidth-bound regime (89%–93% DRAM utilization vs. 22%–38% SM utilization).
+  - Breaking through the 93% FP16 DRAM ceiling requires reducing weight bytes directly via **W4A16 (INT4 weight-only quantization)**, while eliminating remaining host launch gaps (`2,504` launches) can be addressed via **CUDA Graph** capture on the unified `tokens=1` decode path.
+- **Reproduce:**
+```bash
+./build/benchmarks/benchmark_generate data/qwen2.5-0.5b data/qwen2.5-0.5b/model_head_data data/qwen2.5-0.5b/long_context/32 5 fp16
+./build/benchmarks/benchmark_generate data/qwen2.5-0.5b data/qwen2.5-0.5b/model_head_data data/qwen2.5-0.5b/long_context/64 5 fp16
+./build/benchmarks/benchmark_generate data/qwen2.5-0.5b data/qwen2.5-0.5b/model_head_data data/qwen2.5-0.5b/long_context/120 5 fp16
+
+sudo $(which ncu) \
+  --metrics sm__throughput.avg.pct_of_peak_sustained_elapsed,dram__throughput.avg.pct_of_peak_sustained_elapsed \
+  --kernel-name-base demangled \
+  --kernel-name "regex:gemm|gemv" \
+  --launch-skip 200 --launch-count 6 \
+  ./build/benchmarks/benchmark_generate data/qwen2.5-0.5b data/qwen2.5-0.5b/model_head_data data/qwen2.5-0.5b/long_context/32 1 fp16
+
+```
+  GPU: RTX 4050 Laptop GPU. Precision: FP16 mixed precision. CUDA/library versions and commit SHA: not recorded.
+
+
 ## Next experiment / entry template
 
 ### M12 — Official Hugging Face native Layer 0 cross-check (PENDING)

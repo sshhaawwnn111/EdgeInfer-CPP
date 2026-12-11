@@ -171,6 +171,15 @@ int main(int argc, char** argv) {
         CudaBuffer dy(H * sizeof(float));
 
         bool all_pass = model.num_layers() == 2;
+        bool invalid_decode_rejected = false;
+        try {
+            model.forward(
+                dx.as<float>(), dy.as<float>(), 2, true);
+        } catch (const std::invalid_argument&) {
+            invalid_decode_rejected = true;
+        }
+        all_pass &= invalid_decode_rejected &&
+            model.cache_lengths_equal(0);
 
         std::cout
             << "TransformerModel Regression\n"
@@ -190,7 +199,7 @@ int main(int argc, char** argv) {
                 input.data(), H * sizeof(float));
 
             model.forward(
-                dx.as<float>(), dy.as<float>());
+                dx.as<float>(), dy.as<float>(), 1, true);
 
             std::vector<float> actual(H);
             dy.copy_to_host(
@@ -239,7 +248,7 @@ int main(int argc, char** argv) {
         dx.copy_from_host(
             first_input.data(), H * sizeof(float));
 
-        model.forward(dx.as<float>(), dy.as<float>());
+        model.forward(dx.as<float>(), dy.as<float>(), 1, true);
 
         std::vector<float> first_actual(H);
         dy.copy_to_host(
@@ -284,10 +293,11 @@ int main(int argc, char** argv) {
         dbatch_input.copy_from_host(
             batch_input.data(), dbatch_input.size_bytes());
 
-        model.prefill(
+        model.forward(
             dbatch_input.as<float>(),
             dbatch_output.as<float>(),
-            prefill_tokens);
+            prefill_tokens,
+            false);
 
         dbatch_output.copy_to_host(
             batch_output.data(), dbatch_output.size_bytes());
@@ -345,7 +355,7 @@ int main(int argc, char** argv) {
                 input_fp16.data(),
                 input_fp16.size() * sizeof(__half));
             fp16_model.forward(
-                dx_fp16.as<__half>(), dy_fp16.as<__half>());
+                dx_fp16.as<__half>(), dy_fp16.as<__half>(), 1, true);
 
             std::vector<__half> actual(H);
             dy_fp16.copy_to_host(
@@ -384,10 +394,11 @@ int main(int argc, char** argv) {
             batch_input_fp16.data(),
             dbatch_input_fp16.size_bytes());
 
-        fp16_model.prefill(
+        fp16_model.forward(
             dbatch_input_fp16.as<__half>(),
             dbatch_output_fp16.as<__half>(),
-            prefill_tokens);
+            prefill_tokens,
+            false);
         dbatch_output_fp16.copy_to_host(
             batch_output_fp16.data(),
             dbatch_output_fp16.size_bytes());

@@ -29,37 +29,6 @@ __device__ __forceinline__ __half from_float<__half>(float value) {
 
 template <typename T>
 __global__ void rmsnorm_kernel(
-    const T* x, const T* gamma,
-    T* out, int hidden, float eps)
-{
-    __shared__ float sums[256];
-    int tid = threadIdx.x;
-    float sum = 0.0f;
-
-    for (int i = tid; i < hidden; i += blockDim.x) {
-        float v = to_float(x[i]);
-        sum += v * v;
-    }
-
-    sums[tid] = sum;
-    __syncthreads();
-
-    for (int stride = 128; stride > 0; stride >>= 1) {
-        if (tid < stride)
-            sums[tid] += sums[tid + stride];
-        __syncthreads();
-    }
-
-    float scale = rsqrtf(sums[0] / hidden + eps);
-
-    for (int i = tid; i < hidden; i += blockDim.x) {
-        out[i] = from_float<T>(
-            to_float(x[i]) * scale * to_float(gamma[i]));
-    }
-}
-
-template <typename T>
-__global__ void rmsnorm_batch_kernel(
     const T* x,
     const T* gamma,
     T* out,
@@ -98,17 +67,6 @@ __global__ void rmsnorm_batch_kernel(
 
 template <typename T>
 __global__ void bias_kernel(
-    T* x, const T* bias, int n)
-{
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) {
-        x[i] = from_float<T>(
-            to_float(x[i]) + to_float(bias[i]));
-    }
-}
-
-template <typename T>
-__global__ void bias_batch_kernel(
     T* x, const T* bias, int n, int features)
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -118,20 +76,51 @@ __global__ void bias_batch_kernel(
     }
 }
 
-
-// operator fusion: silu_mul
+// might be redundant if we can use pointer shifting to avoid copying qkv into q, k, v
 template <typename T>
-__global__ void silu_mul_kernel(
-    const T* gate, const T* up,
-    T* out, int n)
-{
+__global__ void split_qkv_kernel(
+    const T* qkv,
+    T* q,
+    T* k,
+    T* v,
+    int total_features,
+    int q_features,
+    int kv_features,
+    int elements
+) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) {
-        float v = to_float(gate[i]);
-        float silu = v / (1.0f + expf(-v));
-        out[i] = from_float<T>(
-            silu * to_float(up[i]));
+    if (i >= elements) return;
+
+    int token = i / total_features;
+    int feature = i - token * total_features;
+    if (feature < q_features) {
+        q[token * q_features + feature] = qkv[i];
+    } else if (feature < q_features + kv_features) {
+        int kv_feature = feature - q_features;
+        k[token * kv_features + kv_feature] = qkv[i];
+    } else {
+        int kv_feature = feature - q_features - kv_features;
+        v[token * kv_features + kv_feature] = qkv[i];
     }
+}
+
+template <typename T>
+__global__ void silu_mul_interleaved_kernel(
+    const T* gate_up,
+    T* out,
+    int features,
+    int elements
+) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= elements) return;
+
+    int token = i / features;
+    int feature = i - token * features;
+    const T* row = gate_up + token * (2 * features);
+    float gate = to_float(row[feature]);
+    float silu = gate / (1.0f + expf(-gate));
+    out[i] = from_float<T>(
+        silu * to_float(row[features + feature]));
 }
 
 template <typename T>
@@ -148,75 +137,30 @@ __global__ void residual_kernel(
 
 void rmsnorm_fp32(
     const float* x, const float* gamma, float* out,
-    int hidden, float eps, cudaStream_t stream)
+    int tokens, int hidden, float eps, cudaStream_t stream)
 {
-    if (!x || !gamma || !out || hidden <= 0 ||
-        !std::isfinite(eps) || eps <= 0)
+    if (!x || !gamma || !out || tokens <= 0 || hidden <= 0 ||
+        tokens > std::numeric_limits<int>::max() / hidden ||
+        !std::isfinite(eps) || eps <= 0.0f)
         throw std::invalid_argument("Invalid RMSNorm args");
 
-    rmsnorm_kernel<float><<<1, 256, 0, stream>>>(
-        x, gamma, out, hidden, eps);
-    CUDA_CHECK(cudaGetLastError());
-}
-
-void rmsnorm_batch_fp32(
-    const float* x,
-    const float* gamma,
-    float* out,
-    int tokens,
-    int hidden,
-    float eps,
-    cudaStream_t stream
-) {
-    if (!x || !gamma || !out ||
-        tokens <= 0 || hidden <= 0 ||
-        tokens > std::numeric_limits<int>::max() / hidden ||
-        !std::isfinite(eps) || eps <= 0.0f) {
-        throw std::invalid_argument(
-            "Invalid batched RMSNorm args");
-    }
-
-    rmsnorm_batch_kernel<float><<<tokens, 256, 0, stream>>>(
+    rmsnorm_kernel<float><<<tokens, 256, 0, stream>>>(
         x, gamma, out, hidden, eps);
     CUDA_CHECK(cudaGetLastError());
 }
 
 void bias_add_fp32(
-    float* x, const float* bias, int n, cudaStream_t stream)
-{
-    if (!x || !bias || n <= 0)
-        throw std::invalid_argument("Invalid Bias args");
-
-    bias_kernel<float><<<(n + 255) / 256, 256, 0, stream>>>(
-        x, bias, n);
-    CUDA_CHECK(cudaGetLastError());
-}
-
-void bias_add_batch_fp32(
     float* x, const float* bias,
     int tokens, int features, cudaStream_t stream)
 {
     if (!x || !bias || tokens <= 0 || features <= 0 ||
-        tokens > std::numeric_limits<int>::max() / features) {
-        throw std::invalid_argument(
-            "Invalid batched Bias args");
-    }
+        tokens > std::numeric_limits<int>::max() / features)
+        throw std::invalid_argument("Invalid Bias args");
 
-    int n = tokens * features;
-    bias_batch_kernel<float><<<(n + 255) / 256, 256, 0, stream>>>(
-        x, bias, n, features);
-    CUDA_CHECK(cudaGetLastError());
-}
-
-void silu_mul_fp32(
-    const float* gate, const float* up, float* out,
-    int n, cudaStream_t stream)
-{
-    if (!gate || !up || !out || n <= 0)
-        throw std::invalid_argument("Invalid SwiGLU args");
-
-    silu_mul_kernel<float><<<(n + 255) / 256, 256, 0, stream>>>(
-        gate, up, out, n);
+    const int elements = tokens * features;
+    bias_kernel<float>
+        <<<(elements + 255) / 256, 256, 0, stream>>>(
+            x, bias, elements, features);
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -232,80 +176,77 @@ void residual_add_fp32(
     CUDA_CHECK(cudaGetLastError());
 }
 
+void split_qkv_fp32(
+    const float* qkv, float* q, float* k, float* v,
+    int tokens, int q_features, int kv_features,
+    cudaStream_t stream
+) {
+    if (!qkv || !q || !k || !v || tokens <= 0 ||
+        q_features <= 0 || kv_features <= 0 ||
+        kv_features > (std::numeric_limits<int>::max() - q_features) / 2) {
+        throw std::invalid_argument("Invalid QKV split args");
+    }
+
+    const int total_features = q_features + 2 * kv_features;
+    if (tokens > std::numeric_limits<int>::max() / total_features) {
+        throw std::invalid_argument("QKV split size overflows");
+    }
+
+    const int elements = tokens * total_features;
+    const int blocks = elements / 256 + (elements % 256 != 0);
+    split_qkv_kernel<float><<<blocks, 256, 0, stream>>>(
+        qkv, q, k, v, total_features, q_features,
+        kv_features, elements);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void silu_mul_interleaved_fp32(
+    const float* gate_up, float* out,
+    int tokens, int features, cudaStream_t stream
+) {
+    if (!gate_up || !out || tokens <= 0 || features <= 0 ||
+        features > std::numeric_limits<int>::max() / 2 ||
+        tokens > std::numeric_limits<int>::max() / (2 * features)) {
+        throw std::invalid_argument(
+            "Invalid interleaved SwiGLU args");
+    }
+
+    const int elements = tokens * features;
+    const int blocks = elements / 256 + (elements % 256 != 0);
+    silu_mul_interleaved_kernel<float>
+        <<<blocks, 256, 0, stream>>>(
+            gate_up, out, features, elements);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 void rmsnorm_fp16(
     const __half* x, const __half* gamma, __half* out,
-    int hidden, float eps, cudaStream_t stream)
+    int tokens, int hidden, float eps, cudaStream_t stream)
 {
-    if (!x || !gamma || !out || hidden <= 0 ||
+    if (!x || !gamma || !out || tokens <= 0 || hidden <= 0 ||
+        tokens > std::numeric_limits<int>::max() / hidden ||
         !std::isfinite(eps) || eps <= 0.0f) {
         throw std::invalid_argument("Invalid FP16 RMSNorm args");
     }
 
-    rmsnorm_kernel<__half><<<1, 256, 0, stream>>>(
-        x, gamma, out, hidden, eps);
-    CUDA_CHECK(cudaGetLastError());
-}
-
-void rmsnorm_batch_fp16(
-    const __half* x,
-    const __half* gamma,
-    __half* out,
-    int tokens,
-    int hidden,
-    float eps,
-    cudaStream_t stream
-) {
-    if (!x || !gamma || !out ||
-        tokens <= 0 || hidden <= 0 ||
-        tokens > std::numeric_limits<int>::max() / hidden ||
-        !std::isfinite(eps) || eps <= 0.0f) {
-        throw std::invalid_argument(
-            "Invalid batched FP16 RMSNorm args");
-    }
-
-    rmsnorm_batch_kernel<__half><<<tokens, 256, 0, stream>>>(
+    rmsnorm_kernel<__half><<<tokens, 256, 0, stream>>>(
         x, gamma, out, hidden, eps);
     CUDA_CHECK(cudaGetLastError());
 }
 
 void bias_add_fp16(
-    __half* x, const __half* bias, int n, cudaStream_t stream)
-{
-    if (!x || !bias || n <= 0) {
-        throw std::invalid_argument("Invalid FP16 Bias args");
-    }
-
-    bias_kernel<__half><<<(n + 255) / 256, 256, 0, stream>>>(
-        x, bias, n);
-    CUDA_CHECK(cudaGetLastError());
-}
-
-void bias_add_batch_fp16(
     __half* x, const __half* bias,
     int tokens, int features, cudaStream_t stream)
 {
     if (!x || !bias || tokens <= 0 || features <= 0 ||
         tokens > std::numeric_limits<int>::max() / features) {
-        throw std::invalid_argument(
-            "Invalid batched FP16 Bias args");
+        throw std::invalid_argument("Invalid FP16 Bias args");
     }
 
-    int n = tokens * features;
-    bias_batch_kernel<__half><<<(n + 255) / 256, 256, 0, stream>>>(
-        x, bias, n, features);
-    CUDA_CHECK(cudaGetLastError());
-}
-
-void silu_mul_fp16(
-    const __half* gate, const __half* up, __half* out,
-    int n, cudaStream_t stream)
-{
-    if (!gate || !up || !out || n <= 0) {
-        throw std::invalid_argument("Invalid FP16 SwiGLU args");
-    }
-
-    silu_mul_kernel<__half><<<(n + 255) / 256, 256, 0, stream>>>(
-        gate, up, out, n);
+    const int elements = tokens * features;
+    bias_kernel<__half>
+        <<<(elements + 255) / 256, 256, 0, stream>>>(
+            x, bias, elements, features);
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -319,6 +260,50 @@ void residual_add_fp16(
 
     residual_kernel<__half><<<(n + 255) / 256, 256, 0, stream>>>(
         x, residual, out, n);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void split_qkv_fp16(
+    const __half* qkv, __half* q, __half* k, __half* v,
+    int tokens, int q_features, int kv_features,
+    cudaStream_t stream
+) {
+    if (!qkv || !q || !k || !v || tokens <= 0 ||
+        q_features <= 0 || kv_features <= 0 ||
+        kv_features > (std::numeric_limits<int>::max() - q_features) / 2) {
+        throw std::invalid_argument("Invalid FP16 QKV split args");
+    }
+
+    const int total_features = q_features + 2 * kv_features;
+    if (tokens > std::numeric_limits<int>::max() / total_features) {
+        throw std::invalid_argument("FP16 QKV split size overflows");
+    }
+
+    const int elements = tokens * total_features;
+    const int blocks = elements / 256 + (elements % 256 != 0);
+    split_qkv_kernel<__half>
+        <<<blocks, 256, 0, stream>>>(
+            qkv, q, k, v, total_features, q_features,
+            kv_features, elements);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void silu_mul_interleaved_fp16(
+    const __half* gate_up, __half* out,
+    int tokens, int features, cudaStream_t stream
+) {
+    if (!gate_up || !out || tokens <= 0 || features <= 0 ||
+        features > std::numeric_limits<int>::max() / 2 ||
+        tokens > std::numeric_limits<int>::max() / (2 * features)) {
+        throw std::invalid_argument(
+            "Invalid interleaved FP16 SwiGLU args");
+    }
+
+    const int elements = tokens * features;
+    const int blocks = elements / 256 + (elements % 256 != 0);
+    silu_mul_interleaved_kernel<__half>
+        <<<blocks, 256, 0, stream>>>(
+            gate_up, out, features, elements);
     CUDA_CHECK(cudaGetLastError());
 }
 

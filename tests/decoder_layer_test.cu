@@ -261,26 +261,28 @@ int main() {
             return b;
         };
 
+        Vec qkv = w.wq;
+        qkv.insert(qkv.end(), w.wk.begin(), w.wk.end());
+        qkv.insert(qkv.end(), w.wv.begin(), w.wv.end());
+        Vec qkv_bias = w.bq;
+        qkv_bias.insert(qkv_bias.end(), w.bk.begin(), w.bk.end());
+        qkv_bias.insert(qkv_bias.end(), w.bv.begin(), w.bv.end());
+        Vec gate_up = w.gate;
+        gate_up.insert(gate_up.end(), w.up.begin(), w.up.end());
+
         CudaBuffer dn1 = upload(w.n1);
         CudaBuffer dn2 = upload(w.n2);
-        CudaBuffer dwq = upload(w.wq);
-        CudaBuffer dwk = upload(w.wk);
-        CudaBuffer dwv = upload(w.wv);
+        CudaBuffer dqkv = upload(qkv);
+        CudaBuffer dbqkv = upload(qkv_bias);
         CudaBuffer dwo = upload(w.wo);
-        CudaBuffer dbq = upload(w.bq);
-        CudaBuffer dbk = upload(w.bk);
-        CudaBuffer dbv = upload(w.bv);
-        CudaBuffer dg  = upload(w.gate);
-        CudaBuffer du  = upload(w.up);
+        CudaBuffer dgate_up = upload(gate_up);
         CudaBuffer dd  = upload(w.down);
 
         edgeinfer::DecoderWeights weights{
             dn1.as<float>(), dn2.as<float>(),
-            dwq.as<float>(), dwk.as<float>(),
-            dwv.as<float>(), dwo.as<float>(),
-            dbq.as<float>(), dbk.as<float>(),
-            dbv.as<float>(),
-            dg.as<float>(), du.as<float>(), dd.as<float>()
+            dqkv.as<float>(), dbqkv.as<float>(),
+            dwo.as<float>(), dgate_up.as<float>(),
+            dd.as<float>()
         };
 
         auto upload_fp16 = [](const Vec& values) {
@@ -294,24 +296,16 @@ int main() {
 
         CudaBuffer dn1_fp16 = upload_fp16(w.n1);
         CudaBuffer dn2_fp16 = upload_fp16(w.n2);
-        CudaBuffer dwq_fp16 = upload_fp16(w.wq);
-        CudaBuffer dwk_fp16 = upload_fp16(w.wk);
-        CudaBuffer dwv_fp16 = upload_fp16(w.wv);
+        CudaBuffer dqkv_fp16 = upload_fp16(qkv);
+        CudaBuffer dbqkv_fp16 = upload_fp16(qkv_bias);
         CudaBuffer dwo_fp16 = upload_fp16(w.wo);
-        CudaBuffer dbq_fp16 = upload_fp16(w.bq);
-        CudaBuffer dbk_fp16 = upload_fp16(w.bk);
-        CudaBuffer dbv_fp16 = upload_fp16(w.bv);
-        CudaBuffer dg_fp16 = upload_fp16(w.gate);
-        CudaBuffer du_fp16 = upload_fp16(w.up);
+        CudaBuffer dgate_up_fp16 = upload_fp16(gate_up);
         CudaBuffer dd_fp16 = upload_fp16(w.down);
 
         edgeinfer::DecoderWeightsFP16 weights_fp16{
             dn1_fp16.as<__half>(), dn2_fp16.as<__half>(),
-            dwq_fp16.as<__half>(), dwk_fp16.as<__half>(),
-            dwv_fp16.as<__half>(), dwo_fp16.as<__half>(),
-            dbq_fp16.as<__half>(), dbk_fp16.as<__half>(),
-            dbv_fp16.as<__half>(),
-            dg_fp16.as<__half>(), du_fp16.as<__half>(),
+            dqkv_fp16.as<__half>(), dbqkv_fp16.as<__half>(),
+            dwo_fp16.as<__half>(), dgate_up_fp16.as<__half>(),
             dd_fp16.as<__half>()
         };
 
@@ -329,12 +323,22 @@ int main() {
 
         bool all_pass = true;
 
+        bool invalid_decode_rejected = false;
+        try {
+            gpu.forward(
+                dx.as<float>(), dy.as<float>(), 2, true);
+        } catch (const std::invalid_argument&) {
+            invalid_decode_rejected = true;
+        }
+        all_pass &= invalid_decode_rejected &&
+            gpu.cache_length() == 0;
+
         for (int pos = 0; pos < 5; ++pos) {
             Vec x = make_data(H, 1.5 + pos, 0.3);
             Vec expected = cpu.forward(x);
 
             dx.copy_from_host(x.data(), H * sizeof(float));
-            gpu.forward(dx.as<float>(), dy.as<float>());
+            gpu.forward(dx.as<float>(), dy.as<float>(), 1, true);
 
             Vec actual(H);
             dy.copy_to_host(actual.data(),
@@ -348,7 +352,7 @@ int main() {
             dx_fp16.copy_from_host(
                 x_fp16.data(), x_fp16.size() * sizeof(__half));
             gpu_fp16.forward(
-                dx_fp16.as<__half>(), dy_fp16.as<__half>());
+                dx_fp16.as<__half>(), dy_fp16.as<__half>(), 1, true);
             std::vector<__half> actual_fp16(H);
             dy_fp16.copy_to_host(
                 actual_fp16.data(),
@@ -373,7 +377,7 @@ int main() {
         Vec expected = cpu.forward(x);
 
         dx.copy_from_host(x.data(), H * sizeof(float));
-        gpu.forward(dx.as<float>(), dy.as<float>());
+        gpu.forward(dx.as<float>(), dy.as<float>(), 1, true);
 
         Vec actual(H);
         dy.copy_to_host(actual.data(), H * sizeof(float));
@@ -386,7 +390,7 @@ int main() {
         dx_fp16.copy_from_host(
             x_fp16.data(), x_fp16.size() * sizeof(__half));
         gpu_fp16.forward(
-            dx_fp16.as<__half>(), dy_fp16.as<__half>());
+            dx_fp16.as<__half>(), dy_fp16.as<__half>(), 1, true);
         std::vector<__half> actual_fp16(H);
         dy_fp16.copy_to_host(
             actual_fp16.data(),

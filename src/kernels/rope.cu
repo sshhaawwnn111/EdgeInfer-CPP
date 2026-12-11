@@ -32,36 +32,6 @@ template <typename T>
 __global__ void rope_kernel(
     const T* input,
     T* output,
-    int head_dim,
-    int position,
-    float theta_base
-) {
-    int head = blockIdx.x;
-    int j = blockIdx.y * blockDim.x + threadIdx.x;
-    int half = head_dim / 2;
-
-    if (j >= half) return;
-
-    int offset = head * head_dim;
-
-    float angle = static_cast<float>(position) *
-        powf(theta_base, -2.0f * j / head_dim);
-
-    float s, c;
-    sincosf(angle, &s, &c);
-
-    float a = to_float(input[offset + j]);
-    float b = to_float(input[offset + j + half]);
-
-    output[offset + j] = from_float<T>(a * c - b * s);
-    output[offset + j + half] =
-        from_float<T>(b * c + a * s);
-}
-
-template <typename T>
-__global__ void rope_batch_kernel(
-    const T* input,
-    T* output,
     int heads,
     int head_dim,
     int position_start,
@@ -93,40 +63,6 @@ __global__ void rope_batch_kernel(
 void apply_rope(
     const float* input,
     float* output,
-    int heads,
-    int head_dim,
-    int position,
-    float theta_base,
-    cudaStream_t stream
-) {
-    if (!input || !output ||
-        heads <= 0 || head_dim <= 0 ||
-        head_dim % 2 != 0 ||
-        position < 0 ||
-        !std::isfinite(theta_base) ||
-        theta_base <= 0.0f) {
-        throw std::invalid_argument(
-            "Invalid RoPE arguments");
-    }
-
-    constexpr int threads = 128;
-    int half = head_dim / 2;
-
-    dim3 grid(
-        heads,
-        (half + threads - 1) / threads
-    );
-
-    rope_kernel<float><<<grid, threads, 0, stream>>>(
-        input, output, head_dim,
-        position, theta_base);
-
-    CUDA_CHECK(cudaGetLastError());
-}
-
-void apply_rope_batch(
-    const float* input,
-    float* output,
     int tokens,
     int heads,
     int head_dim,
@@ -136,8 +72,7 @@ void apply_rope_batch(
 ) {
     if (!input || !output ||
         tokens <= 0 ||
-        heads <= 0 ||
-        head_dim <= 0 ||
+        heads <= 0 || head_dim <= 0 ||
         head_dim % 2 != 0 ||
         position_start < 0 ||
         position_start >
@@ -145,7 +80,7 @@ void apply_rope_batch(
         !std::isfinite(theta_base) ||
         theta_base <= 0.0f) {
         throw std::invalid_argument(
-            "Invalid batched RoPE arguments");
+            "Invalid RoPE arguments");
     }
 
     constexpr int threads = 128;
@@ -156,7 +91,7 @@ void apply_rope_batch(
         (half + threads - 1) / threads
     );
 
-    rope_batch_kernel<float><<<grid, threads, 0, stream>>>(
+    rope_kernel<float><<<grid, threads, 0, stream>>>(
         input, output, heads,
         head_dim, position_start, theta_base);
 
@@ -166,34 +101,6 @@ void apply_rope_batch(
 void apply_rope_fp16(
     const __half* input,
     __half* output,
-    int heads,
-    int head_dim,
-    int position,
-    float theta_base,
-    cudaStream_t stream
-) {
-    if (!input || !output ||
-        heads <= 0 || head_dim <= 0 ||
-        head_dim % 2 != 0 ||
-        position < 0 ||
-        !std::isfinite(theta_base) ||
-        theta_base <= 0.0f) {
-        throw std::invalid_argument(
-            "Invalid FP16 RoPE arguments");
-    }
-
-    constexpr int threads = 128;
-    int half = head_dim / 2;
-    dim3 grid(heads, (half + threads - 1) / threads);
-
-    rope_kernel<__half><<<grid, threads, 0, stream>>>(
-        input, output, head_dim, position, theta_base);
-    CUDA_CHECK(cudaGetLastError());
-}
-
-void apply_rope_batch_fp16(
-    const __half* input,
-    __half* output,
     int tokens,
     int heads,
     int head_dim,
@@ -203,8 +110,7 @@ void apply_rope_batch_fp16(
 ) {
     if (!input || !output ||
         tokens <= 0 ||
-        heads <= 0 ||
-        head_dim <= 0 ||
+        heads <= 0 || head_dim <= 0 ||
         head_dim % 2 != 0 ||
         position_start < 0 ||
         position_start >
@@ -212,7 +118,7 @@ void apply_rope_batch_fp16(
         !std::isfinite(theta_base) ||
         theta_base <= 0.0f) {
         throw std::invalid_argument(
-            "Invalid batched FP16 RoPE arguments");
+            "Invalid FP16 RoPE arguments");
     }
 
     constexpr int threads = 128;
@@ -223,7 +129,7 @@ void apply_rope_batch_fp16(
         (half + threads - 1) / threads
     );
 
-    rope_batch_kernel<__half><<<grid, threads, 0, stream>>>(
+    rope_kernel<__half><<<grid, threads, 0, stream>>>(
         input, output, heads, head_dim,
         position_start, theta_base);
     CUDA_CHECK(cudaGetLastError());

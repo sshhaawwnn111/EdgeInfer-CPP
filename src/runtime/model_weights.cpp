@@ -59,43 +59,63 @@ ModelWeights::ModelWeights(
         );
     }
 
-    for (std::size_t i = 0; i < SPECS.size(); ++i) {
-        const auto& spec = SPECS[i];
-
-        auto host = io::TensorLoader::read_fp32(
-            layer_directory /
-                (std::string(spec.name) + ".bin"),
-            spec.elements
-        );
+    const auto load_group = [this, &layer_directory](
+        std::size_t first, std::size_t count
+    ) {
+        std::size_t elements = 0;
+        for (std::size_t i = first; i < first + count; ++i) {
+            elements += SPECS[i].elements;
+        }
 
         if (precision_ == ModelWeightPrecision::FP32) {
-            const std::size_t bytes =
-                host.size() * sizeof(float);
-            tensors_[i] = CudaBuffer(bytes);
-            tensors_[i].copy_from_host(host.data(), bytes);
-            total_bytes_ += bytes;
-        } else {
-            std::vector<__half> host_fp16(host.size());
-            for (std::size_t element = 0;
-                 element < host.size();
-                 ++element) {
-                host_fp16[element] =
-                    __float2half_rn(host[element]);
-                if (!std::isfinite(
-                        __half2float(host_fp16[element]))) {
-                    throw std::runtime_error(
-                        "FP16 conversion overflow in tensor: " +
-                        std::string(spec.name));
-                }
+            std::vector<float> host;
+            host.reserve(elements);
+            for (std::size_t i = first; i < first + count; ++i) {
+                auto tensor = io::TensorLoader::read_fp32(
+                    layer_directory /
+                        (std::string(SPECS[i].name) + ".bin"),
+                    SPECS[i].elements);
+                host.insert(
+                    host.end(), tensor.begin(), tensor.end());
             }
 
-            const std::size_t bytes =
-                host_fp16.size() * sizeof(__half);
-            tensors_[i] = CudaBuffer(bytes);
-            tensors_[i].copy_from_host(
-                host_fp16.data(), bytes);
+            const std::size_t bytes = host.size() * sizeof(float);
+            tensors_[first] = CudaBuffer(bytes);
+            tensors_[first].copy_from_host(host.data(), bytes);
             total_bytes_ += bytes;
+            return;
         }
+
+        std::vector<__half> host_fp16;
+        host_fp16.reserve(elements);
+        for (std::size_t i = first; i < first + count; ++i) {
+            auto tensor = io::TensorLoader::read_fp32(
+                layer_directory /
+                    (std::string(SPECS[i].name) + ".bin"),
+                SPECS[i].elements);
+            for (float value : tensor) {
+                const __half converted = __float2half_rn(value);
+                if (!std::isfinite(__half2float(converted))) {
+                    throw std::runtime_error(
+                        "FP16 conversion overflow in tensor: " +
+                        std::string(SPECS[i].name));
+                }
+                host_fp16.push_back(converted);
+            }
+        }
+
+        const std::size_t bytes =
+            host_fp16.size() * sizeof(__half);
+        tensors_[first] = CudaBuffer(bytes);
+        tensors_[first].copy_from_host(host_fp16.data(), bytes);
+        total_bytes_ += bytes;
+    };
+
+    for (std::size_t i = 0; i < SPECS.size();) {
+        const std::size_t group_size =
+            i == 2 || i == 6 ? 3 : (i == 9 ? 2 : 1);
+        load_group(i, group_size);
+        i += group_size;
     }
 }
 
@@ -110,10 +130,8 @@ DecoderWeights ModelWeights::view() const {
     };
 
     return DecoderWeights{
-        ptr(0), ptr(1),
-        ptr(2), ptr(3), ptr(4), ptr(5),
-        ptr(6), ptr(7), ptr(8),
-        ptr(9), ptr(10), ptr(11)
+        ptr(0), ptr(1), ptr(2), ptr(6),
+        ptr(5), ptr(9), ptr(11)
     };
 }
 
@@ -128,10 +146,8 @@ DecoderWeightsFP16 ModelWeights::view_fp16() const {
     };
 
     return DecoderWeightsFP16{
-        ptr(0), ptr(1),
-        ptr(2), ptr(3), ptr(4), ptr(5),
-        ptr(6), ptr(7), ptr(8),
-        ptr(9), ptr(10), ptr(11)
+        ptr(0), ptr(1), ptr(2), ptr(6),
+        ptr(5), ptr(9), ptr(11)
     };
 }
 

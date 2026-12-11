@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <type_traits>
 
 namespace edgeinfer {
 
@@ -63,28 +64,22 @@ public:
         }
     }
 
-    void forward(const float* x, float* output) {
-        decoder_->forward(x, output);
-    }
-
-    void forward(const __half* x, __half* output) {
-        decoder_->forward(x, output);
-    }
-
-    void prefill(
+    void forward(
         const float* x,
         float* output,
-        int tokens
+        int tokens,
+        bool decode
     ) {
-        decoder_->prefill(x, output, tokens);
+        decoder_->forward(x, output, tokens, decode);
     }
 
-    void prefill(
+    void forward(
         const __half* x,
         __half* output,
-        int tokens
+        int tokens,
+        bool decode
     ) {
-        decoder_->prefill(x, output, tokens);
+        decoder_->forward(x, output, tokens, decode);
     }
 
     void reset() {
@@ -172,201 +167,111 @@ TransformerModel::~TransformerModel() = default;
 
 void TransformerModel::forward(
     const float* input,
-    float* output
+    float* output,
+    int tokens,
+    bool decode
 ) {
-    if (precision_ != ModelWeightPrecision::FP32) {
-        throw std::invalid_argument(
-            "FP32 forward used with FP16 TransformerModel");
-    }
-
-    if (!input || !output || input == output) {
-        throw std::invalid_argument(
-            "Invalid or aliased input/output pointers");
-    }
-
-    if (cache_length() >= max_context()) {
-        throw std::out_of_range("Model KV cache full");
-    }
-
-    const int expected = cache_length();
-
-    for (const auto& layer : layers_) {
-        if (layer->cache_length() != expected) {
-            throw std::runtime_error(
-                "Decoder KV cache lengths disagree");
-        }
-    }
-
-    const float* current = input;
-
-    for (std::size_t i = 0; i < layers_.size(); ++i) {
-        float* next = (i % 2 == 0)
-            ? buffer_a_.as<float>()
-            : buffer_b_.as<float>();
-
-        layers_[i]->forward(current, next);
-        current = next;
-    }
-
-    CUDA_CHECK(cudaMemcpy(
-        output,
-        current,
-        H * sizeof(float),
-        cudaMemcpyDeviceToDevice
-    ));
+    run(input, output, tokens, decode);
 }
 
 void TransformerModel::forward(
     const __half* input,
-    __half* output
-) {
-    if (precision_ != ModelWeightPrecision::FP16) {
-        throw std::invalid_argument(
-            "FP16 forward used with FP32 TransformerModel");
-    }
-
-    if (!input || !output || input == output) {
-        throw std::invalid_argument(
-            "Invalid or aliased FP16 input/output pointers");
-    }
-
-    if (cache_length() >= max_context()) {
-        throw std::out_of_range("Model KV cache full");
-    }
-
-    const int expected = cache_length();
-    for (const auto& layer : layers_) {
-        if (layer->cache_length() != expected) {
-            throw std::runtime_error(
-                "Decoder KV cache lengths disagree");
-        }
-    }
-
-    const __half* current = input;
-    for (std::size_t i = 0; i < layers_.size(); ++i) {
-        __half* next = (i % 2 == 0)
-            ? buffer_a_.as<__half>()
-            : buffer_b_.as<__half>();
-        layers_[i]->forward(current, next);
-        current = next;
-    }
-
-    CUDA_CHECK(cudaMemcpy(
-        output,
-        current,
-        H * sizeof(__half),
-        cudaMemcpyDeviceToDevice));
-}
-
-void TransformerModel::prefill(
-    const float* input,
-    float* output,
-    int tokens
-) {
-    if (precision_ != ModelWeightPrecision::FP32) {
-        throw std::invalid_argument(
-            "FP32 prefill used with FP16 TransformerModel");
-    }
-
-    if (!input || !output || input == output || tokens <= 0) {
-        throw std::invalid_argument(
-            "Invalid or aliased prefill tensors");
-    }
-
-    const int initial_cache_length = cache_length();
-    if (tokens > max_context() - initial_cache_length) {
-        throw std::out_of_range(
-            "Prompt exceeds remaining context");
-    }
-
-    if (!cache_lengths_equal(initial_cache_length)) {
-        throw std::runtime_error(
-            "Decoder KV cache lengths disagree");
-    }
-
-    for (int offset = 0; offset < tokens;) {
-        const int chunk_tokens = std::min(
-            max_prefill_tokens_, tokens - offset);
-        const std::size_t chunk_offset =
-            static_cast<std::size_t>(offset) * H;
-        const float* current = input + chunk_offset;
-
-        for (std::size_t i = 0; i < layers_.size(); ++i) {
-            float* next;
-            if (i + 1 == layers_.size()) {
-                next = output + chunk_offset;
-            } else {
-                next = (i % 2 == 0)
-                    ? buffer_a_.as<float>()
-                    : buffer_b_.as<float>();
-            }
-
-            layers_[i]->prefill(
-                current, next, chunk_tokens);
-            current = next;
-        }
-
-        offset += chunk_tokens;
-    }
-
-    if (!cache_lengths_equal(initial_cache_length + tokens)) {
-        throw std::runtime_error(
-            "Decoder KV cache lengths disagree after prefill");
-    }
-}
-
-void TransformerModel::prefill(
-    const __half* input,
     __half* output,
-    int tokens
+    int tokens,
+    bool decode
 ) {
-    if (precision_ != ModelWeightPrecision::FP16) {
-        throw std::invalid_argument(
-            "FP16 prefill used with FP32 TransformerModel");
+    run(input, output, tokens, decode);
+}
+
+template <typename T>
+void TransformerModel::run(
+    const T* input,
+    T* output,
+    int tokens,
+    bool decode
+) {
+    static_assert(
+        std::is_same_v<T, float> || std::is_same_v<T, __half>);
+
+    if constexpr (std::is_same_v<T, float>) {
+        if (precision_ != ModelWeightPrecision::FP32) {
+            throw std::invalid_argument(
+                "FP32 input used with FP16 TransformerModel");
+        }
+    } else {
+        if (precision_ != ModelWeightPrecision::FP16) {
+            throw std::invalid_argument(
+                "FP16 input used with FP32 TransformerModel");
+        }
     }
 
     if (!input || !output || input == output || tokens <= 0) {
         throw std::invalid_argument(
-            "Invalid or aliased FP16 prefill tensors");
+            "Invalid or aliased TransformerModel tensors");
+    }
+    if (decode && tokens != 1) {
+        throw std::invalid_argument(
+            "TransformerModel decode requires exactly one token");
     }
 
     const int initial_cache_length = cache_length();
-    if (tokens > max_context() - initial_cache_length) {
-        throw std::out_of_range(
-            "Prompt exceeds remaining context");
-    }
     if (!cache_lengths_equal(initial_cache_length)) {
         throw std::runtime_error(
             "Decoder KV cache lengths disagree");
     }
 
-    for (int offset = 0; offset < tokens;) {
-        const int chunk_tokens = std::min(
-            max_prefill_tokens_, tokens - offset);
-        const std::size_t chunk_offset =
-            static_cast<std::size_t>(offset) * H;
-        const __half* current = input + chunk_offset;
+    if (decode) {
+        if (initial_cache_length >= max_context()) {
+            throw std::out_of_range("Model KV cache full");
+        }
 
+        const T* current = input;
         for (std::size_t i = 0; i < layers_.size(); ++i) {
-            __half* next;
-            if (i + 1 == layers_.size()) {
-                next = output + chunk_offset;
-            } else {
-                next = (i % 2 == 0)
-                    ? buffer_a_.as<__half>()
-                    : buffer_b_.as<__half>();
-            }
-
-            layers_[i]->prefill(current, next, chunk_tokens);
+            T* next = (i % 2 == 0)
+                ? buffer_a_.as<T>()
+                : buffer_b_.as<T>();
+            layers_[i]->forward(current, next, 1, true);
             current = next;
         }
 
-        offset += chunk_tokens;
+        CUDA_CHECK(cudaMemcpy(
+            output, current, H * sizeof(T),
+            cudaMemcpyDeviceToDevice));
+    } else {
+        if (tokens > max_context() - initial_cache_length) {
+            throw std::out_of_range(
+                "Prompt exceeds remaining context");
+        }
+
+        for (int offset = 0; offset < tokens;) {
+            const int chunk_tokens = std::min(
+                max_prefill_tokens_, tokens - offset);
+            const std::size_t chunk_offset =
+                static_cast<std::size_t>(offset) * H;
+            const T* current = input + chunk_offset;
+
+            for (std::size_t i = 0; i < layers_.size(); ++i) {
+                T* next;
+                if (i + 1 == layers_.size()) {
+                    next = output + chunk_offset;
+                } else {
+                    next = (i % 2 == 0)
+                        ? buffer_a_.as<T>()
+                        : buffer_b_.as<T>();
+                }
+
+                layers_[i]->forward(
+                    current, next, chunk_tokens, false);
+                current = next;
+            }
+
+            offset += chunk_tokens;
+        }
     }
 
     if (!cache_lengths_equal(initial_cache_length + tokens)) {
         throw std::runtime_error(
-            "Decoder KV cache lengths disagree after prefill");
+            "Decoder KV cache lengths disagree after forward");
     }
 }
 

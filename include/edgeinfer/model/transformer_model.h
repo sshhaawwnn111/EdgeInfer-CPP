@@ -44,27 +44,20 @@ public:
     TransformerModel(const TransformerModel&) = delete;
     TransformerModel& operator=(const TransformerModel&) = delete;
 
-    // Device FP32 pointers, each with at least H elements.
+    // input/output: device [tokens, H]. Decode requires tokens == 1;
+    // prefill automatically processes tokens in configured-size chunks.
     // input and output must not alias.
-    // Sequential single-token execution, default CUDA stream.
-    void forward(const float* input, float* output);
-
-    // Device FP16 pointers, each with at least H elements.
-    void forward(const __half* input, __half* output);
-
-    // input/output: device FP32 [tokens, H].
-    // Automatically processes the prompt in configured-size chunks.
-    // input and output must not alias.
-    void prefill(
+    void forward(
         const float* input,
         float* output,
-        int tokens);
+        int tokens,
+        bool decode);
 
-    // input/output: device FP16 [tokens, H].
-    void prefill(
+    void forward(
         const __half* input,
         __half* output,
-        int tokens);
+        int tokens,
+        bool decode);
 
     void reset();
 
@@ -80,6 +73,13 @@ public:
 
 private:
     class LayerState;
+
+    template <typename T>
+    void run(
+        const T* input,
+        T* output,
+        int tokens,
+        bool decode);
 
     // CublasHandle must outlive all DecoderLayers.
     CublasHandle handle_;

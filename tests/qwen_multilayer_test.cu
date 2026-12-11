@@ -270,7 +270,9 @@ int main(int argc, char** argv) {
 
                 model.forward(
                     dx.as<float>(),
-                    dy.as<float>());
+                    dy.as<float>(),
+                    1,
+                    true);
 
                 std::vector<float> actual(H);
 
@@ -322,7 +324,9 @@ int main(int argc, char** argv) {
 
             model.forward(
                 dx.as<float>(),
-                dy.as<float>());
+                dy.as<float>(),
+                1,
+                true);
 
             std::vector<float> replay_output(H);
 

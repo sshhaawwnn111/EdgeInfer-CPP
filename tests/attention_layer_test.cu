@@ -204,63 +204,45 @@ int main() {
         Vec bq = make_data(H, 0.7, 0.01);
         Vec bk = make_data(K, 0.8, 0.01);
         Vec bv = make_data(K, 0.9, 0.01);
-        const auto wq_fp16 = to_fp16(wq);
-        const auto wk_fp16 = to_fp16(wk);
-        const auto wv_fp16 = to_fp16(wv);
+        Vec wqkv;
+        wqkv.reserve(wq.size() + wk.size() + wv.size());
+        wqkv.insert(wqkv.end(), wq.begin(), wq.end());
+        wqkv.insert(wqkv.end(), wk.begin(), wk.end());
+        wqkv.insert(wqkv.end(), wv.begin(), wv.end());
+        Vec bqkv;
+        bqkv.reserve(bq.size() + bk.size() + bv.size());
+        bqkv.insert(bqkv.end(), bq.begin(), bq.end());
+        bqkv.insert(bqkv.end(), bk.begin(), bk.end());
+        bqkv.insert(bqkv.end(), bv.begin(), bv.end());
+        const auto wqkv_fp16 = to_fp16(wqkv);
+        const auto bqkv_fp16 = to_fp16(bqkv);
         const auto wo_fp16 = to_fp16(wo);
-        const auto bq_fp16 = to_fp16(bq);
-        const auto bk_fp16 = to_fp16(bk);
-        const auto bv_fp16 = to_fp16(bv);
 
-        CudaBuffer dwq(wq.size() * sizeof(float));
-        CudaBuffer dwk(wk.size() * sizeof(float));
-        CudaBuffer dwv(wv.size() * sizeof(float));
+        CudaBuffer dwqkv(wqkv.size() * sizeof(float));
+        CudaBuffer dbqkv(bqkv.size() * sizeof(float));
         CudaBuffer dwo(wo.size() * sizeof(float));
-        CudaBuffer dbq(bq.size() * sizeof(float));
-        CudaBuffer dbk(bk.size() * sizeof(float));
-        CudaBuffer dbv(bv.size() * sizeof(float));
-        CudaBuffer dwq_half(wq_fp16.size() * sizeof(__half));
-        CudaBuffer dwk_half(wk_fp16.size() * sizeof(__half));
-        CudaBuffer dwv_half(wv_fp16.size() * sizeof(__half));
+        CudaBuffer dwqkv_half(wqkv_fp16.size() * sizeof(__half));
+        CudaBuffer dbqkv_half(bqkv_fp16.size() * sizeof(__half));
         CudaBuffer dwo_half(wo_fp16.size() * sizeof(__half));
-        CudaBuffer dbq_half(bq_fp16.size() * sizeof(__half));
-        CudaBuffer dbk_half(bk_fp16.size() * sizeof(__half));
-        CudaBuffer dbv_half(bv_fp16.size() * sizeof(__half));
 
-        dwq.copy_from_host(wq.data(), dwq.size_bytes());
-        dwk.copy_from_host(wk.data(), dwk.size_bytes());
-        dwv.copy_from_host(wv.data(), dwv.size_bytes());
+        dwqkv.copy_from_host(wqkv.data(), dwqkv.size_bytes());
+        dbqkv.copy_from_host(bqkv.data(), dbqkv.size_bytes());
         dwo.copy_from_host(wo.data(), dwo.size_bytes());
-        dbq.copy_from_host(bq.data(), dbq.size_bytes());
-        dbk.copy_from_host(bk.data(), dbk.size_bytes());
-        dbv.copy_from_host(bv.data(), dbv.size_bytes());
-        dwq_half.copy_from_host(
-            wq_fp16.data(), dwq_half.size_bytes());
-        dwk_half.copy_from_host(
-            wk_fp16.data(), dwk_half.size_bytes());
-        dwv_half.copy_from_host(
-            wv_fp16.data(), dwv_half.size_bytes());
+        dwqkv_half.copy_from_host(
+            wqkv_fp16.data(), dwqkv_half.size_bytes());
+        dbqkv_half.copy_from_host(
+            bqkv_fp16.data(), dbqkv_half.size_bytes());
         dwo_half.copy_from_host(
             wo_fp16.data(), dwo_half.size_bytes());
-        dbq_half.copy_from_host(
-            bq_fp16.data(), dbq_half.size_bytes());
-        dbk_half.copy_from_host(
-            bk_fp16.data(), dbk_half.size_bytes());
-        dbv_half.copy_from_host(
-            bv_fp16.data(), dbv_half.size_bytes());
 
         edgeinfer::AttentionLayer layer(
             handle.get(),
-            dwq.as<float>(), dwk.as<float>(),
-            dwv.as<float>(), dwo.as<float>(),
-            dbq.as<float>(), dbk.as<float>(),
-            dbv.as<float>(), 16);
+            dwqkv.as<float>(), dbqkv.as<float>(),
+            dwo.as<float>(), 16);
         edgeinfer::AttentionLayer layer_fp16(
             handle.get(),
-            dwq_half.as<__half>(), dwk_half.as<__half>(),
-            dwv_half.as<__half>(), dwo_half.as<__half>(),
-            dbq_half.as<__half>(), dbk_half.as<__half>(),
-            dbv_half.as<__half>(), 16);
+            dwqkv_half.as<__half>(), dbqkv_half.as<__half>(),
+            dwo_half.as<__half>(), 16);
 
         CudaBuffer dx(H * sizeof(float));
         CudaBuffer dy(H * sizeof(float));
@@ -269,6 +251,16 @@ int main() {
 
         Vec cpu_cache_k, cpu_cache_v;
         bool all_pass = true;
+
+        bool invalid_decode_rejected = false;
+        try {
+            layer.forward(
+                dx.as<float>(), dy.as<float>(), 2, true);
+        } catch (const std::invalid_argument&) {
+            invalid_decode_rejected = true;
+        }
+        all_pass &= invalid_decode_rejected &&
+            layer.cache_length() == 0;
 
         for (int pos = 0; pos < 5; ++pos) {
             Vec x = make_data(H, 0.5 + pos, 0.3);
@@ -303,7 +295,7 @@ int main() {
 
             // GPU full attention layer
             dx.copy_from_host(x.data(), H * sizeof(float));
-            layer.forward(dx.as<float>(), dy.as<float>());
+            layer.forward(dx.as<float>(), dy.as<float>(), 1, true);
 
             Vec actual(H);
             dy.copy_to_host(
@@ -317,7 +309,7 @@ int main() {
             dx_fp16.copy_from_host(
                 x_fp16.data(), x_fp16.size() * sizeof(__half));
             layer_fp16.forward(
-                dx_fp16.as<__half>(), dy_fp16.as<__half>());
+                dx_fp16.as<__half>(), dy_fp16.as<__half>(), 1, true);
             std::vector<__half> actual_fp16(H);
             dy_fp16.copy_to_host(
                 actual_fp16.data(),
@@ -354,21 +346,17 @@ int main() {
         constexpr int batch_tokens = 3;
         edgeinfer::AttentionLayer batch_gpu(
             handle.get(),
-            dwq.as<float>(), dwk.as<float>(),
-            dwv.as<float>(), dwo.as<float>(),
-            dbq.as<float>(), dbk.as<float>(),
-            dbv.as<float>(), 16, 2);
+            dwqkv.as<float>(), dbqkv.as<float>(),
+            dwo.as<float>(), 16, 2);
         edgeinfer::AttentionLayer serial_gpu(
             handle.get(),
-            dwq.as<float>(), dwk.as<float>(),
-            dwv.as<float>(), dwo.as<float>(),
-            dbq.as<float>(), dbk.as<float>(),
-            dbv.as<float>(), 16);
+            dwqkv.as<float>(), dbqkv.as<float>(),
+            dwo.as<float>(), 16);
 
         Vec prefix = make_data(H, 2.1, 0.3);
         dx.copy_from_host(prefix.data(), H * sizeof(float));
-        batch_gpu.forward(dx.as<float>(), dy.as<float>());
-        serial_gpu.forward(dx.as<float>(), dy.as<float>());
+        batch_gpu.forward(dx.as<float>(), dy.as<float>(), 1, true);
+        serial_gpu.forward(dx.as<float>(), dy.as<float>(), 1, true);
 
         Vec batch_input(batch_tokens * H);
         for (int token = 0; token < batch_tokens; ++token) {
@@ -386,14 +374,14 @@ int main() {
         dbatch_input.copy_from_host(
             batch_input.data(), dbatch_input.size_bytes());
 
-        batch_gpu.prefill(
+        batch_gpu.forward(
             dbatch_input.as<float>(),
             dbatch_output.as<float>(),
-            2);
-        batch_gpu.prefill(
+            2, false);
+        batch_gpu.forward(
             dbatch_input.as<float>() + 2 * H,
             dbatch_output.as<float>() + 2 * H,
-            batch_tokens - 2);
+            batch_tokens - 2, false);
 
         Vec batched_output(batch_input.size());
         dbatch_output.copy_to_host(
@@ -405,7 +393,7 @@ int main() {
                 batch_input.data() + token * H;
             dx.copy_from_host(
                 token_input, H * sizeof(float));
-            serial_gpu.forward(dx.as<float>(), dy.as<float>());
+            serial_gpu.forward(dx.as<float>(), dy.as<float>(), 1, true);
 
             Vec serial_output(H);
             Vec token_batch_output(H);
@@ -430,25 +418,21 @@ int main() {
 
         edgeinfer::AttentionLayer batch_fp16(
             handle.get(),
-            dwq_half.as<__half>(), dwk_half.as<__half>(),
-            dwv_half.as<__half>(), dwo_half.as<__half>(),
-            dbq_half.as<__half>(), dbk_half.as<__half>(),
-            dbv_half.as<__half>(), 16, 2);
+            dwqkv_half.as<__half>(), dbqkv_half.as<__half>(),
+            dwo_half.as<__half>(), 16, 2);
         edgeinfer::AttentionLayer serial_fp16(
             handle.get(),
-            dwq_half.as<__half>(), dwk_half.as<__half>(),
-            dwv_half.as<__half>(), dwo_half.as<__half>(),
-            dbq_half.as<__half>(), dbk_half.as<__half>(),
-            dbv_half.as<__half>(), 16);
+            dwqkv_half.as<__half>(), dbqkv_half.as<__half>(),
+            dwo_half.as<__half>(), 16);
 
         const auto prefix_fp16 = to_fp16(prefix);
         dx_fp16.copy_from_host(
             prefix_fp16.data(),
             prefix_fp16.size() * sizeof(__half));
         batch_fp16.forward(
-            dx_fp16.as<__half>(), dy_fp16.as<__half>());
+            dx_fp16.as<__half>(), dy_fp16.as<__half>(), 1, true);
         serial_fp16.forward(
-            dx_fp16.as<__half>(), dy_fp16.as<__half>());
+            dx_fp16.as<__half>(), dy_fp16.as<__half>(), 1, true);
 
         const auto batch_input_fp16 = to_fp16(batch_input);
         CudaBuffer dbatch_input_fp16(
@@ -459,14 +443,14 @@ int main() {
             batch_input_fp16.data(),
             batch_input_fp16.size() * sizeof(__half));
 
-        batch_fp16.prefill(
+        batch_fp16.forward(
             dbatch_input_fp16.as<__half>(),
             dbatch_output_fp16.as<__half>(),
-            2);
-        batch_fp16.prefill(
+            2, false);
+        batch_fp16.forward(
             dbatch_input_fp16.as<__half>() + 2 * H,
             dbatch_output_fp16.as<__half>() + 2 * H,
-            batch_tokens - 2);
+            batch_tokens - 2, false);
 
         std::vector<__half> batched_fp16(batch_input_fp16.size());
         dbatch_output_fp16.copy_to_host(
@@ -479,7 +463,7 @@ int main() {
                 batch_input_fp16.data() + token * H,
                 H * sizeof(__half));
             serial_fp16.forward(
-                dx_fp16.as<__half>(), dy_fp16.as<__half>());
+                dx_fp16.as<__half>(), dy_fp16.as<__half>(), 1, true);
 
             std::vector<__half> serial_output_fp16(H);
             dy_fp16.copy_to_host(

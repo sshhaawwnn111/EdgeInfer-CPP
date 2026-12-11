@@ -167,11 +167,11 @@ int main() {
 
             edgeinfer::apply_rope(
                 dq.as<float>(), rq.as<float>(),
-                QH, D, pos);
+                1, QH, D, pos);
 
             edgeinfer::apply_rope(
                 dk.as<float>(), rk.as<float>(),
-                KVH, D, pos);
+                1, KVH, D, pos);
 
             cache.append(
                 rk.as<float>(),
@@ -246,7 +246,7 @@ int main() {
         edgeinfer::apply_rope_fp16(
             rope_input_device.as<__half>(),
             rope_output_device.as<__half>(),
-            QH, D, 4);
+            1, QH, D, 4);
 
         std::vector<__half> rope_actual_fp16(QH * D);
         rope_output_device.copy_to_host(
@@ -289,7 +289,7 @@ int main() {
             rope_batch_input_fp16.data(),
             rope_batch_input_fp16.size() * sizeof(__half));
 
-        edgeinfer::apply_rope_batch_fp16(
+        edgeinfer::apply_rope_fp16(
             rope_batch_input_device.as<__half>(),
             rope_batch_output_device.as<__half>(),
             ROPE_TOKENS, QH, D,

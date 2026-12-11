@@ -21,99 +21,71 @@ public:
 
     AttentionLayer(
         cublasHandle_t handle,
-        const float* wq,
-        const float* wk,
-        const float* wv,
+        const float* wqkv,
+        const float* bqkv,
         const float* wo,
-        const float* bq,
-        const float* bk,
-        const float* bv,
         int max_tokens = 16);
 
     // max_prefill_tokens limits per-call prefill size and scratch storage.
     AttentionLayer(
         cublasHandle_t handle,
-        const float* wq,
-        const float* wk,
-        const float* wv,
+        const float* wqkv,
+        const float* bqkv,
         const float* wo,
-        const float* bq,
-        const float* bk,
-        const float* bv,
         int max_tokens,
         int max_prefill_tokens);
 
     AttentionLayer(
         cublasHandle_t handle,
-        const __half* wq,
-        const __half* wk,
-        const __half* wv,
+        const __half* wqkv,
+        const __half* bqkv,
         const __half* wo,
-        const __half* bq,
-        const __half* bk,
-        const __half* bv,
         int max_tokens = 16);
 
     AttentionLayer(
         cublasHandle_t handle,
-        const __half* wq,
-        const __half* wk,
-        const __half* wv,
+        const __half* wqkv,
+        const __half* bqkv,
         const __half* wo,
-        const __half* bq,
-        const __half* bk,
-        const __half* bv,
         int max_tokens,
         int max_prefill_tokens);
 
     AttentionLayer(const AttentionLayer&) = delete;
     AttentionLayer& operator=(const AttentionLayer&) = delete;
 
-    // x:      device FP32 [896]
-    // output: device FP32 [896]
-    //
-    // Uses default CUDA stream.
-    void forward(const float* x, float* output);
-
-    // FP16 input/output: device [896].
-    void forward(const __half* x, __half* output);
-
-    // x/output: device FP32 [tokens, 896].
-    // Prefills multiple consecutive tokens in one call.
-    void prefill(
+    // input/output: device [tokens, 896]. Decode requires tokens == 1;
+    // prefill uses causal attention across the appended token batch.
+    void forward(
         const float* x,
         float* output,
-        int tokens
-    );
+        int tokens,
+        bool decode);
 
-    // FP16 input/output: device [tokens, 896].
-    void prefill(
+    void forward(
         const __half* x,
         __half* output,
-        int tokens
-    );
+        int tokens,
+        bool decode);
 
     void reset();
 
     int cache_length() const;
 
 private:
-    // Handle, weights, and biases are borrowed, not owned.
+    template <typename T>
+    void run(
+        const T* x,
+        T* output,
+        int tokens,
+        bool decode);
+
     cublasHandle_t handle_;
-    const float* wq_ = nullptr;
-    const float* wk_ = nullptr;
-    const float* wv_ = nullptr;
+    const float* wqkv_ = nullptr;
+    const float* bqkv_ = nullptr;
     const float* wo_ = nullptr;
-    const float* bq_ = nullptr;
-    const float* bk_ = nullptr;
-    const float* bv_ = nullptr;
-    const __half* wq_fp16_ = nullptr;
-    const __half* wk_fp16_ = nullptr;
-    const __half* wv_fp16_ = nullptr;
+    const __half* wqkv_fp16_ = nullptr;
+    const __half* bqkv_fp16_ = nullptr;
     const __half* wo_fp16_ = nullptr;
-    const __half* bq_fp16_ = nullptr;
-    const __half* bk_fp16_ = nullptr;
-    const __half* bv_fp16_ = nullptr;
 
     int max_prefill_tokens_;
     KVCache cache_;
@@ -122,6 +94,7 @@ private:
     CudaBuffer q_;
     CudaBuffer k_;
     CudaBuffer v_;
+    CudaBuffer qkv_;
     CudaBuffer rq_;
     CudaBuffer rk_;
     CudaBuffer context_;

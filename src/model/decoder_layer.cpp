@@ -22,6 +22,70 @@ std::size_t activation_buffer_bytes(
            static_cast<std::size_t>(features) * element_size;
 }
 
+void run_rmsnorm(
+    const float* x, const float* gamma, float* out,
+    int tokens, int features
+) {
+    rmsnorm_fp32(x, gamma, out, tokens, features);
+}
+
+void run_rmsnorm(
+    const __half* x, const __half* gamma, __half* out,
+    int tokens, int features
+) {
+    rmsnorm_fp16(x, gamma, out, tokens, features);
+}
+
+void run_residual(
+    const float* x, const float* residual,
+    float* out, int elements
+) {
+    residual_add_fp32(x, residual, out, elements);
+}
+
+void run_residual(
+    const __half* x, const __half* residual,
+    __half* out, int elements
+) {
+    residual_add_fp16(x, residual, out, elements);
+}
+
+void run_linear(
+    cublasHandle_t handle,
+    const float* x, const float* weights, float* out,
+    int tokens, int input_features, int output_features
+) {
+    linear_fp32(
+        handle, x, weights, out,
+        tokens, input_features, output_features);
+}
+
+void run_linear(
+    cublasHandle_t handle,
+    const __half* x, const __half* weights, __half* out,
+    int tokens, int input_features, int output_features
+) {
+    linear_fp16(
+        handle, x, weights, out,
+        tokens, input_features, output_features);
+}
+
+void run_silu_mul(
+    const float* gate_up, float* out,
+    int tokens, int features
+) {
+    silu_mul_interleaved_fp32(
+        gate_up, out, tokens, features);
+}
+
+void run_silu_mul(
+    const __half* gate_up, __half* out,
+    int tokens, int features
+) {
+    silu_mul_interleaved_fp16(
+        gate_up, out, tokens, features);
+}
+
 } // namespace
 
 DecoderLayer::DecoderLayer(
@@ -44,13 +108,9 @@ DecoderLayer::DecoderLayer(
       weights_(weights),
       attention_(
           handle,
-          weights.wq,
-          weights.wk,
-          weights.wv,
+          weights.wqkv,
+          weights.bqkv,
           weights.wo,
-          weights.bq,
-          weights.bk,
-          weights.bv,
           max_tokens,
           max_prefill_tokens),
       max_prefill_tokens_(max_prefill_tokens),
@@ -58,16 +118,17 @@ DecoderLayer::DecoderLayer(
       attn_out_(activation_buffer_bytes(max_prefill_tokens_, H)),
       hidden_(activation_buffer_bytes(max_prefill_tokens_, H)),
       mlp_norm_(activation_buffer_bytes(max_prefill_tokens_, H)),
-      gate_(activation_buffer_bytes(max_prefill_tokens_, M)),
-      up_(activation_buffer_bytes(max_prefill_tokens_, M)),
+      gate_(activation_buffer_bytes(max_prefill_tokens_, 2 * M)),
       activated_(activation_buffer_bytes(max_prefill_tokens_, M)),
       mlp_out_(activation_buffer_bytes(max_prefill_tokens_, H))
 {
     if (!handle_ ||
         !weights_.input_norm ||
         !weights_.post_norm ||
-        !weights_.w_gate ||
-        !weights_.w_up ||
+        !weights_.wqkv ||
+        !weights_.bqkv ||
+        !weights_.w_gate_up ||
+        !weights_.wo ||
         !weights_.w_down) {
         throw std::invalid_argument(
             "Invalid DecoderLayer weights");
@@ -94,13 +155,9 @@ DecoderLayer::DecoderLayer(
       weights_fp16_(weights),
       attention_(
           handle,
-          weights.wq,
-          weights.wk,
-          weights.wv,
+          weights.wqkv,
+          weights.bqkv,
           weights.wo,
-          weights.bq,
-          weights.bk,
-          weights.bv,
           max_tokens,
           max_prefill_tokens),
       max_prefill_tokens_(max_prefill_tokens),
@@ -113,9 +170,7 @@ DecoderLayer::DecoderLayer(
       mlp_norm_(activation_buffer_bytes(
           max_prefill_tokens_, H, sizeof(__half))),
       gate_(activation_buffer_bytes(
-          max_prefill_tokens_, M, sizeof(__half))),
-      up_(activation_buffer_bytes(
-          max_prefill_tokens_, M, sizeof(__half))),
+          max_prefill_tokens_, 2 * M, sizeof(__half))),
       activated_(activation_buffer_bytes(
           max_prefill_tokens_, M, sizeof(__half))),
       mlp_out_(activation_buffer_bytes(
@@ -124,8 +179,10 @@ DecoderLayer::DecoderLayer(
     if (!handle_ ||
         !weights_fp16_.input_norm ||
         !weights_fp16_.post_norm ||
-        !weights_fp16_.w_gate ||
-        !weights_fp16_.w_up ||
+        !weights_fp16_.wqkv ||
+        !weights_fp16_.bqkv ||
+        !weights_fp16_.w_gate_up ||
+        !weights_fp16_.wo ||
         !weights_fp16_.w_down) {
         throw std::invalid_argument(
             "Invalid FP16 DecoderLayer weights");
@@ -134,77 +191,27 @@ DecoderLayer::DecoderLayer(
 
 void DecoderLayer::forward(
     const float* x,
-    float* output
+    float* output,
+    int tokens,
+    bool decode
 ) {
-    if (!x || !output)
+    if (!x || !output) {
         throw std::invalid_argument("Null tensor");
+    }
 
     if (!weights_.input_norm) {
         throw std::invalid_argument(
             "FP32 forward used with FP16 DecoderLayer");
     }
 
-    rmsnorm_fp32(
-        x,
-        weights_.input_norm,
-        norm_.as<float>(),
-        H);
-
-    attention_.forward(
-        norm_.as<float>(),
-        attn_out_.as<float>());
-
-    residual_add_fp32(
-        x,
-        attn_out_.as<float>(),
-        hidden_.as<float>(),
-        H);
-
-    rmsnorm_fp32(
-        hidden_.as<float>(),
-        weights_.post_norm,
-        mlp_norm_.as<float>(),
-        H);
-
-    linear_fp32(
-        handle_,
-        mlp_norm_.as<float>(),
-        weights_.w_gate,
-        gate_.as<float>(),
-        1, H, M);
-
-    linear_fp32(
-        handle_,
-        mlp_norm_.as<float>(),
-        weights_.w_up,
-        up_.as<float>(),
-        1, H, M);
-
-    silu_mul_fp32(
-        gate_.as<float>(),
-        up_.as<float>(),
-        activated_.as<float>(),
-        M);
-
-    linear_fp32(
-        handle_,
-        activated_.as<float>(),
-        weights_.w_down,
-        mlp_out_.as<float>(),
-        1, M, H);
-
-    residual_add_fp32(
-        hidden_.as<float>(),
-        mlp_out_.as<float>(),
-        output,
-        H);
-
-    CUDA_CHECK(cudaDeviceSynchronize());
+    run(x, output, tokens, weights_, decode);
 }
 
 void DecoderLayer::forward(
     const __half* x,
-    __half* output
+    __half* output,
+    int tokens,
+    bool decode
 ) {
     if (!x || !output) {
         throw std::invalid_argument("Null FP16 tensor");
@@ -215,222 +222,54 @@ void DecoderLayer::forward(
             "FP16 forward used with FP32 DecoderLayer");
     }
 
-    rmsnorm_fp16(
-        x,
-        weights_fp16_.input_norm,
-        norm_.as<__half>(),
-        H);
+    run(x, output, tokens, weights_fp16_, decode);
+}
+
+template <typename T>
+void DecoderLayer::run(
+    const T* x,
+    T* output,
+    int tokens,
+    const DecoderWeightsT<T>& weights,
+    bool decode
+) {
+    if (tokens <= 0 || tokens > max_prefill_tokens_) {
+        throw std::out_of_range(
+            "Token count exceeds DecoderLayer capacity");
+    }
+    if (decode && tokens != 1) {
+        throw std::invalid_argument(
+            "DecoderLayer decode requires exactly one token");
+    }
+
+    run_rmsnorm(
+        x, weights.input_norm, norm_.as<T>(), tokens, H);
 
     attention_.forward(
-        norm_.as<__half>(),
-        attn_out_.as<__half>());
+        norm_.as<T>(), attn_out_.as<T>(), tokens, decode);
 
-    residual_add_fp16(
-        x,
-        attn_out_.as<__half>(),
-        hidden_.as<__half>(),
-        H);
+    const int hidden_elements = tokens * H;
+    run_residual(
+        x, attn_out_.as<T>(), hidden_.as<T>(), hidden_elements);
 
-    rmsnorm_fp16(
-        hidden_.as<__half>(),
-        weights_fp16_.post_norm,
-        mlp_norm_.as<__half>(),
-        H);
+    run_rmsnorm(
+        hidden_.as<T>(), weights.post_norm,
+        mlp_norm_.as<T>(), tokens, H);
 
-    linear_fp16(
-        handle_,
-        mlp_norm_.as<__half>(),
-        weights_fp16_.w_gate,
-        gate_.as<__half>(),
-        1, H, M);
+    run_linear(
+        handle_, mlp_norm_.as<T>(), weights.w_gate_up,
+        gate_.as<T>(), tokens, H, 2 * M);
 
-    linear_fp16(
-        handle_,
-        mlp_norm_.as<__half>(),
-        weights_fp16_.w_up,
-        up_.as<__half>(),
-        1, H, M);
+    run_silu_mul(
+        gate_.as<T>(), activated_.as<T>(), tokens, M);
 
-    silu_mul_fp16(
-        gate_.as<__half>(),
-        up_.as<__half>(),
-        activated_.as<__half>(),
-        M);
+    run_linear(
+        handle_, activated_.as<T>(), weights.w_down,
+        mlp_out_.as<T>(), tokens, M, H);
 
-    linear_fp16(
-        handle_,
-        activated_.as<__half>(),
-        weights_fp16_.w_down,
-        mlp_out_.as<__half>(),
-        1, M, H);
-
-    residual_add_fp16(
-        hidden_.as<__half>(),
-        mlp_out_.as<__half>(),
-        output,
-        H);
-
-    CUDA_CHECK(cudaDeviceSynchronize());
-}
-
-void DecoderLayer::prefill(
-    const float* x,
-    float* output,
-    int tokens
-) {
-    if (!x || !output || tokens <= 0) {
-        throw std::invalid_argument(
-            "Invalid DecoderLayer prefill arguments");
-    }
-
-    if (!weights_.input_norm) {
-        throw std::invalid_argument(
-            "FP32 prefill used with FP16 DecoderLayer");
-    }
-
-    if (tokens > max_prefill_tokens_) {
-        throw std::out_of_range(
-            "Prefill chunk exceeds configured capacity");
-    }
-
-    rmsnorm_batch_fp32(
-        x,
-        weights_.input_norm,
-        norm_.as<float>(),
-        tokens,
-        H);
-
-    attention_.prefill(
-        norm_.as<float>(),
-        attn_out_.as<float>(),
-        tokens);
-
-    residual_add_fp32(
-        x,
-        attn_out_.as<float>(),
-        hidden_.as<float>(),
-        tokens * H);
-
-    rmsnorm_batch_fp32(
-        hidden_.as<float>(),
-        weights_.post_norm,
-        mlp_norm_.as<float>(),
-        tokens,
-        H);
-
-    linear_fp32(
-        handle_,
-        mlp_norm_.as<float>(),
-        weights_.w_gate,
-        gate_.as<float>(),
-        tokens, H, M);
-
-    linear_fp32(
-        handle_,
-        mlp_norm_.as<float>(),
-        weights_.w_up,
-        up_.as<float>(),
-        tokens, H, M);
-
-    silu_mul_fp32(
-        gate_.as<float>(),
-        up_.as<float>(),
-        activated_.as<float>(),
-        tokens * M);
-
-    linear_fp32(
-        handle_,
-        activated_.as<float>(),
-        weights_.w_down,
-        mlp_out_.as<float>(),
-        tokens, M, H);
-
-    residual_add_fp32(
-        hidden_.as<float>(),
-        mlp_out_.as<float>(),
-        output,
-        tokens * H);
-
-    CUDA_CHECK(cudaDeviceSynchronize());
-}
-
-void DecoderLayer::prefill(
-    const __half* x,
-    __half* output,
-    int tokens
-) {
-    if (!x || !output || tokens <= 0) {
-        throw std::invalid_argument(
-            "Invalid FP16 DecoderLayer prefill arguments");
-    }
-
-    if (!weights_fp16_.input_norm) {
-        throw std::invalid_argument(
-            "FP16 prefill used with FP32 DecoderLayer");
-    }
-
-    if (tokens > max_prefill_tokens_) {
-        throw std::out_of_range(
-            "Prefill chunk exceeds configured capacity");
-    }
-
-    rmsnorm_batch_fp16(
-        x,
-        weights_fp16_.input_norm,
-        norm_.as<__half>(),
-        tokens,
-        H);
-
-    attention_.prefill(
-        norm_.as<__half>(),
-        attn_out_.as<__half>(),
-        tokens);
-
-    residual_add_fp16(
-        x,
-        attn_out_.as<__half>(),
-        hidden_.as<__half>(),
-        tokens * H);
-
-    rmsnorm_batch_fp16(
-        hidden_.as<__half>(),
-        weights_fp16_.post_norm,
-        mlp_norm_.as<__half>(),
-        tokens,
-        H);
-
-    linear_fp16(
-        handle_,
-        mlp_norm_.as<__half>(),
-        weights_fp16_.w_gate,
-        gate_.as<__half>(),
-        tokens, H, M);
-
-    linear_fp16(
-        handle_,
-        mlp_norm_.as<__half>(),
-        weights_fp16_.w_up,
-        up_.as<__half>(),
-        tokens, H, M);
-
-    silu_mul_fp16(
-        gate_.as<__half>(),
-        up_.as<__half>(),
-        activated_.as<__half>(),
-        tokens * M);
-
-    linear_fp16(
-        handle_,
-        activated_.as<__half>(),
-        weights_fp16_.w_down,
-        mlp_out_.as<__half>(),
-        tokens, M, H);
-
-    residual_add_fp16(
-        hidden_.as<__half>(),
-        mlp_out_.as<__half>(),
-        output,
-        tokens * H);
+    run_residual(
+        hidden_.as<T>(), mlp_out_.as<T>(),
+        output, hidden_elements);
 
     CUDA_CHECK(cudaDeviceSynchronize());
 }

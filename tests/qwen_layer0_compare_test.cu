@@ -103,11 +103,34 @@ int main(int argc, char** argv) {
             return gpu_weights.at(i).as<float>();
         };
 
+        auto fuse = [&](size_t first, size_t count) {
+            size_t elements = 0;
+            for (size_t i = first; i < first + count; ++i) {
+                elements += specs[i].elements;
+            }
+            CudaBuffer fused(elements * sizeof(float));
+            size_t offset = 0;
+            for (size_t i = first; i < first + count; ++i) {
+                const size_t bytes =
+                    specs[i].elements * sizeof(float);
+                CUDA_CHECK(cudaMemcpy(
+                    fused.as<float>() + offset,
+                    gpu_weights[i].as<float>(),
+                    bytes,
+                    cudaMemcpyDeviceToDevice));
+                offset += specs[i].elements;
+            }
+            return fused;
+        };
+
+        CudaBuffer fused_qkv = fuse(2, 3);
+        CudaBuffer fused_bias = fuse(6, 3);
+        CudaBuffer fused_gate_up = fuse(9, 2);
+
         edgeinfer::DecoderWeights weights{
-            ptr(0),  ptr(1), // input_norm, post_norm
-            ptr(2),  ptr(3),  ptr(4), ptr(5), // wq, wk, wv, wo
-            ptr(6),  ptr(7),  ptr(8), // bq, bk, bv
-            ptr(9),  ptr(10), ptr(11) // w_gate, w_up, w_down
+            ptr(0), ptr(1),
+            fused_qkv.as<float>(), fused_bias.as<float>(),
+            ptr(5), fused_gate_up.as<float>(), ptr(11)
         };
 
         edgeinfer::DecoderLayer layer(
@@ -137,7 +160,7 @@ int main(int argc, char** argv) {
                 input.data(), H * sizeof(float));
 
             layer.forward(
-                dx.as<float>(), dy.as<float>());
+                dx.as<float>(), dy.as<float>(), 1, true);
 
             std::vector<float> actual(H);
 

@@ -5,22 +5,9 @@
 
 namespace edgeinfer {
 
-// One token, layout [heads, head_dim].
-// Input and output must be GPU pointers.
-// Qwen2.5 split-half RoPE.
+// Apply Qwen2.5 split-half RoPE to [tokens, heads, head_dim].
+// tokens=1 is the single-token decode case.
 void apply_rope(
-    const float* input,
-    float* output,
-    int heads,
-    int head_dim,
-    int position,
-    float theta_base = 1000000.0f,
-    cudaStream_t stream = nullptr
-);
-
-// Multiple tokens, layout [tokens, heads, head_dim].
-// Positions are position_start through position_start + tokens - 1.
-void apply_rope_batch(
     const float* input,
     float* output,
     int tokens,
@@ -33,16 +20,6 @@ void apply_rope_batch(
 
 // FP16 storage with FP32 angle and rotation arithmetic.
 void apply_rope_fp16(
-    const __half* input,
-    __half* output,
-    int heads,
-    int head_dim,
-    int position,
-    float theta_base = 1000000.0f,
-    cudaStream_t stream = nullptr
-);
-
-void apply_rope_batch_fp16(
     const __half* input,
     __half* output,
     int tokens,

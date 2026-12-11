@@ -167,7 +167,7 @@ public:
                 hidden,
                 final_norm_.as<__half>(),
                 normalized_.as<__half>(),
-                H, 1e-6f);
+                1, H, 1e-6f);
 
             linear_fp16(
                 head_handle_.get(),
@@ -180,7 +180,7 @@ public:
                 hidden,
                 final_norm_.as<float>(),
                 normalized_.as<float>(),
-                H, 1e-6f);
+                1, H, 1e-6f);
 
             linear_fp32(
                 head_handle_.get(),
@@ -242,7 +242,7 @@ public:
             embedding_gpu_.as<T>() +
             static_cast<std::size_t>(token_id) * H;
         model_.forward(
-            embedding, decoder_output_.as<T>());
+            embedding, decoder_output_.as<T>(), 1, true);
         return compute_logits(decoder_output_.as<T>());
     }
 
@@ -338,10 +338,11 @@ public:
                 cudaMemcpyDeviceToDevice));
         }
 
-        model_.prefill(
+        model_.forward(
             prompt_embeddings_.as<T>(),
             prompt_hidden_.as<T>(),
-            prompt_tokens);
+            prompt_tokens,
+            false);
         const T* final_prompt_hidden =
             prompt_hidden_.as<T>() +
             static_cast<std::size_t>(prompt_tokens - 1) * H;
