@@ -512,10 +512,10 @@ All runs used FP16, a maximum prefill chunk size of 16, 8 generated tokens, and 
   - **Nsight Systems (`edgeinfer_weight_fuse_32.nsys-rep`, `prompt_len=32`):** Total CUDA kernel launches reduced to **2,872** (`2,504` `cudaLaunchKernel` + `368` `cuLaunchKernel`, `8.40 ms` host launch time), eliminating 72 per-step projection launches across the 24 layers.
   - **Nsight Compute (`ncu`) Hardware Verification (Decode `M=1`):**
     - Fused $W_{QKV}$ (`[1152, 896]`): Grid expanded from `(32, 1, 1)` (unfused $W_K/W_V$) to **`(288, 1, 1)`**, raising DRAM throughput from **23.0%–23.5%** to **52.29%–53.22%** (SM throughput `31.28%–31.76%`).
-    - Fused $W_{\text{gate\_up}}$ (`[9728, 896]`): Reached **93.13% DRAM throughput** vs. **22.08% SM throughput** (`Grid (8, 38, 1)`), confirming large decode projections remain strictly memory-bandwidth-bound near RTX 4050's 192 GB/s peak.
+    - Fused $W_{\mathrm{gate\_up}}$ (`[9728, 896]`): Reached **93.13% DRAM throughput** vs. **22.08% SM throughput** (`Grid (8, 38, 1)`), confirming large decode projections remain strictly memory-bandwidth-bound near RTX 4050's 192 GB/s peak.
 - **Architecture decision:**
   - Unified separate prefill and decode execution pipelines into a single `forward(..., tokens, is_decode)` codepath (treating decode as `tokens=1` without causal masking) and retired legacy unfused projection paths.
-  - Concatenated $W_Q, W_K, W_V$ (and their biases) into contiguous $W_{QKV}$ (`[1152, 896]`) and $W_{\text{gate}}, W_{\text{up}}$ into $W_{\text{gate\_up}}$ (`[9728, 896]`) at model load time.
+  - Concatenated $W_Q, W_K, W_V$ (and their biases) into contiguous $W_{QKV}$ (`[1152, 896]`) and $W_{\text{gate}}, W_{\text{up}}$ into $W_{\mathrm{gate\_up}}$ (`[9728, 896]`) at model load time.
 - **Lesson:**
   - Weight fusion eliminates SM under-occupancy (wave quantization) on small $W_K/W_V$ matrices and cuts 72 kernel launches per forward pass, but yields moderate end-to-end decode gains (~2%–6%) because total FP16 weight bytes streamed from VRAM remain unchanged under a memory-bandwidth-bound regime (89%–93% DRAM utilization vs. 22%–38% SM utilization).
   - Breaking through the 93% FP16 DRAM ceiling requires reducing weight bytes directly via **W4A16 (INT4 weight-only quantization)**, while eliminating remaining host launch gaps (`2,504` launches) can be addressed via **CUDA Graph** capture on the unified `tokens=1` decode path.
