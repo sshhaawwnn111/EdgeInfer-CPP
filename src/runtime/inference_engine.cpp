@@ -14,6 +14,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -150,36 +151,72 @@ public:
         head_handle_.set_stream(nullptr);
     }
 
-    int compute_logits(const float* hidden) {
+    template <typename T>
+    int compute_logits(const T* hidden) {
+        static_assert(
+            std::is_same_v<T, float> ||
+            std::is_same_v<T, __half>);
+
         if (!hidden) {
             throw std::invalid_argument(
                 "Null hidden state");
         }
 
-        rmsnorm_fp32(
-            hidden,
-            final_norm_.as<float>(),
-            normalized_.as<float>(),
-            H, 1e-6f);
+        if constexpr (std::is_same_v<T, __half>) {
+            rmsnorm_fp16(
+                hidden,
+                final_norm_.as<__half>(),
+                normalized_.as<__half>(),
+                H, 1e-6f);
 
-        linear_fp32(
-            head_handle_.get(),
-            normalized_.as<float>(),
-            embedding_gpu_.as<float>(),
-            logits_gpu_.as<float>(),
-            1, H, V);
+            linear_fp16(
+                head_handle_.get(),
+                normalized_.as<__half>(),
+                embedding_gpu_.as<__half>(),
+                logits_gpu_.as<__half>(),
+                1, H, V);
+        } else {
+            rmsnorm_fp32(
+                hidden,
+                final_norm_.as<float>(),
+                normalized_.as<float>(),
+                H, 1e-6f);
+
+            linear_fp32(
+                head_handle_.get(),
+                normalized_.as<float>(),
+                embedding_gpu_.as<float>(),
+                logits_gpu_.as<float>(),
+                1, H, V);
+        }
 
         CUDA_CHECK(cudaDeviceSynchronize());
 
-        logits_gpu_.copy_to_host(
-            logits_host_.data(),
-            static_cast<std::size_t>(V) *
-            sizeof(float));
+        if constexpr (std::is_same_v<T, __half>) {
+            logits_gpu_.copy_to_host(
+                logits_fp16_host_.data(),
+                static_cast<std::size_t>(V) * sizeof(__half));
 
-        for (float x : logits_host_) {
-            if (!std::isfinite(x)) {
-                throw std::runtime_error(
-                    "Non-finite logits");
+            for (std::size_t i = 0;
+                 i < logits_fp16_host_.size(); ++i) {
+                const float value =
+                    __half2float(logits_fp16_host_[i]);
+                if (!std::isfinite(value)) {
+                    throw std::runtime_error(
+                        "Non-finite FP16 logits");
+                }
+                logits_host_[i] = value;
+            }
+        } else {
+            logits_gpu_.copy_to_host(
+                logits_host_.data(),
+                static_cast<std::size_t>(V) * sizeof(float));
+
+            for (float value : logits_host_) {
+                if (!std::isfinite(value)) {
+                    throw std::runtime_error(
+                        "Non-finite logits");
+                }
             }
         }
 
@@ -190,48 +227,7 @@ public:
             ) - logits_host_.begin());
     }
 
-    int compute_logits(const __half* hidden) {
-        if (!hidden) {
-            throw std::invalid_argument(
-                "Null FP16 hidden state");
-        }
-
-        rmsnorm_fp16(
-            hidden,
-            final_norm_.as<__half>(),
-            normalized_.as<__half>(),
-            H, 1e-6f);
-
-        linear_fp16(
-            head_handle_.get(),
-            normalized_.as<__half>(),
-            embedding_gpu_.as<__half>(),
-            logits_gpu_.as<__half>(),
-            1, H, V);
-
-        CUDA_CHECK(cudaDeviceSynchronize());
-
-        logits_gpu_.copy_to_host(
-            logits_fp16_host_.data(),
-            static_cast<std::size_t>(V) * sizeof(__half));
-
-        for (std::size_t i = 0; i < logits_fp16_host_.size(); ++i) {
-            const float value =
-                __half2float(logits_fp16_host_[i]);
-            if (!std::isfinite(value)) {
-                throw std::runtime_error(
-                    "Non-finite FP16 logits");
-            }
-            logits_host_[i] = value;
-        }
-
-        return static_cast<int>(
-            std::max_element(
-                logits_host_.begin(),
-                logits_host_.end()
-            ) - logits_host_.begin());
-    }
-
+    template <typename T>
     int consume(int token_id) {
         if (token_id < 0 || token_id >= V) {
             throw std::out_of_range("Invalid token ID");
@@ -242,23 +238,12 @@ public:
                 "Maximum context length reached");
         }
 
-        if (precision_ == ModelWeightPrecision::FP16) {
-            const __half* embedding =
-                embedding_gpu_.as<__half>() +
-                static_cast<std::size_t>(token_id) * H;
-            model_.forward(
-                embedding,
-                decoder_output_.as<__half>());
-            return compute_logits(
-                decoder_output_.as<__half>());
-        }
-
-        const float* embedding =
-            embedding_gpu_.as<float>() +
+        const T* embedding =
+            embedding_gpu_.as<T>() +
             static_cast<std::size_t>(token_id) * H;
         model_.forward(
-            embedding, decoder_output_.as<float>());
-        return compute_logits(decoder_output_.as<float>());
+            embedding, decoder_output_.as<T>());
+        return compute_logits(decoder_output_.as<T>());
     }
 
     std::vector<int> generate(
@@ -298,94 +283,13 @@ public:
         // Every generate() call starts a fresh sequence.
         model_.reset();
 
-        std::vector<int> result;
-        result.reserve(
-            static_cast<std::size_t>(max_new_tokens));
-
         try {
-            int next_id = -1;
-
-            std::chrono::steady_clock::time_point prefill_start;
-            if (timings) {
-                prefill_start =
-                    std::chrono::steady_clock::now();
-            }
-
-            const int prompt_tokens =
-                static_cast<int>(prompt.size());
             if (precision_ == ModelWeightPrecision::FP16) {
-                for (std::size_t i = 0; i < prompt.size(); ++i) {
-                    const __half* embedding =
-                        embedding_gpu_.as<__half>() +
-                        static_cast<std::size_t>(prompt[i]) * H;
-                    __half* destination =
-                        prompt_embeddings_.as<__half>() + i * H;
-                    CUDA_CHECK(cudaMemcpy(
-                        destination, embedding,
-                        H * sizeof(__half),
-                        cudaMemcpyDeviceToDevice));
-                }
-
-                model_.prefill(
-                    prompt_embeddings_.as<__half>(),
-                    prompt_hidden_.as<__half>(),
-                    prompt_tokens);
-                const __half* final_prompt_hidden =
-                    prompt_hidden_.as<__half>() +
-                    static_cast<std::size_t>(prompt_tokens - 1) * H;
-                next_id = compute_logits(final_prompt_hidden);
-            } else {
-                for (std::size_t i = 0; i < prompt.size(); ++i) {
-                    const float* embedding =
-                        embedding_gpu_.as<float>() +
-                        static_cast<std::size_t>(prompt[i]) * H;
-                    float* destination =
-                        prompt_embeddings_.as<float>() + i * H;
-                    CUDA_CHECK(cudaMemcpy(
-                        destination, embedding,
-                        H * sizeof(float),
-                        cudaMemcpyDeviceToDevice));
-                }
-
-                model_.prefill(
-                    prompt_embeddings_.as<float>(),
-                    prompt_hidden_.as<float>(),
-                    prompt_tokens);
-                const float* final_prompt_hidden =
-                    prompt_hidden_.as<float>() +
-                    static_cast<std::size_t>(prompt_tokens - 1) * H;
-                next_id = compute_logits(final_prompt_hidden);
+                return generate_typed<__half>(
+                    prompt, max_new_tokens, timings);
             }
-
-            result.push_back(next_id);
-
-            std::chrono::steady_clock::time_point decode_start;
-            if (timings) {
-                timings->prefill_and_first_token_ms =
-                    std::chrono::duration<double, std::milli>(
-                        std::chrono::steady_clock::now() -
-                        prefill_start).count();
-                if (max_new_tokens > 1) {
-                    decode_start =
-                        std::chrono::steady_clock::now();
-                }
-            }
-
-            // Feed back the actual generated tokens.
-            for (int step = 1; step < max_new_tokens; ++step) {
-                next_id = consume(result.back());
-                result.push_back(next_id);
-            }
-
-            if (timings) {
-                timings->decode_ms = max_new_tokens > 1
-                    ? std::chrono::duration<double, std::milli>(
-                        std::chrono::steady_clock::now() -
-                        decode_start).count()
-                    : 0.0;
-            }
-
-            return result;
+            return generate_typed<float>(
+                prompt, max_new_tokens, timings);
         } catch (...) {
             // The model may have partially advanced
             // its layer caches if a CUDA call failed.
@@ -397,6 +301,80 @@ public:
             }
             throw;
         }
+    }
+
+    template <typename T>
+    std::vector<int> generate_typed(
+        const std::vector<int>& prompt,
+        int max_new_tokens,
+        GenerationTimings* timings
+    ) {
+        static_assert(
+            std::is_same_v<T, float> ||
+            std::is_same_v<T, __half>);
+
+        std::vector<int> result;
+        result.reserve(
+            static_cast<std::size_t>(max_new_tokens));
+
+        int next_id = -1;
+
+        std::chrono::steady_clock::time_point prefill_start;
+        if (timings) {
+            prefill_start = std::chrono::steady_clock::now();
+        }
+
+        const int prompt_tokens =
+            static_cast<int>(prompt.size());
+        for (std::size_t i = 0; i < prompt.size(); ++i) {
+            const T* embedding =
+                embedding_gpu_.as<T>() +
+                static_cast<std::size_t>(prompt[i]) * H;
+            T* destination =
+                prompt_embeddings_.as<T>() + i * H;
+            CUDA_CHECK(cudaMemcpy(
+                destination, embedding,
+                H * sizeof(T),
+                cudaMemcpyDeviceToDevice));
+        }
+
+        model_.prefill(
+            prompt_embeddings_.as<T>(),
+            prompt_hidden_.as<T>(),
+            prompt_tokens);
+        const T* final_prompt_hidden =
+            prompt_hidden_.as<T>() +
+            static_cast<std::size_t>(prompt_tokens - 1) * H;
+        next_id = compute_logits(final_prompt_hidden);
+
+        result.push_back(next_id);
+
+        std::chrono::steady_clock::time_point decode_start;
+        if (timings) {
+            timings->prefill_and_first_token_ms =
+                std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() -
+                    prefill_start).count();
+            if (max_new_tokens > 1) {
+                decode_start = std::chrono::steady_clock::now();
+            }
+        }
+
+        // Feed back the actual generated tokens.
+        for (int step = 1; step < max_new_tokens; ++step) {
+            next_id = consume<T>(result.back());
+            result.push_back(next_id);
+        }
+
+        if (timings) {
+            timings->decode_ms = max_new_tokens > 1
+                ? std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() -
+                    decode_start).count()
+                : 0.0;
+        }
+
+        return result;
     }
 
     void reset() {

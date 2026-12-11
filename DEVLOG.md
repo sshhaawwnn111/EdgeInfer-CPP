@@ -374,6 +374,31 @@ sudo ncu --metrics \
 
 ### M17 — FP16 Mixed-Precision Inference & Tensor Core Acceleration (2026-12-10)
 
+#### FP32 Decode Profiling Baseline (M16)
+
+The FP32 profiling results below motivated the FP16 experiment. They are baseline observations from M16, not measurements of the FP16 run:
+
+- **Nsight Systems:** after removing per-attention-layer synchronization, sync calls fell **46.3%** (`467 -> 251`), while the GPU kernel timeline remained **99.0% saturated** with no host-induced execution bubbles. GEMV kernels accounted for **71.3%** of GPU kernel time; batched prefill GEMM accounted for **20.5%**.
+- **Nsight Compute, decode LM Head:** `gemv2T_kernel_val` reached **97.31%–97.37%** of peak sustained DRAM throughput while SM throughput was **25.17%–25.29%**.
+- **Nsight Compute, decoder projections:** the sampled large projection reached **79.91% DRAM / 17.77% SM throughput**. The sampled small KV projection launches used an 8-block grid on a 20-SM RTX 4050 Laptop GPU, with **37.93%–39.33% DRAM / 10.98%–11.35% SM throughput**; limited grid parallelism is a plausible contributor, not a per-layer measurement.
+- **Whole-pipeline estimate:** streaming about **1.98 GB** of FP32 weights per decode token at roughly **12.7 ms/token** implies about **156 GB/s**, or **81.2%** of the GPU's stated 192 GB/s peak. This estimate and the kernel counters indicate that reducing weight traffic was a promising direction; they do not prove every decode kernel is bandwidth-bound.
+- **Decision and lesson:** because GPU work was already saturated, removing more host synchronization was unlikely to yield a large gain. FP16 was evaluated to reduce weight traffic, while QKV/Gate-Up fusion remained a future candidate for increasing parallelism in small projections.
+
+Reproduce the FP32 Nsight Compute sample:
+
+```bash
+sudo $(which ncu) \
+  --metrics sm__throughput.avg.pct_of_peak_sustained_elapsed,dram__throughput.avg.pct_of_peak_sustained_elapsed \
+  --kernel-name-base demangled \
+  --kernel-name regex:gemvx \
+  --launch-skip 50 --launch-count 3 \
+  ./build/benchmarks/benchmark_generate \
+    data/qwen2.5-0.5b \
+    data/qwen2.5-0.5b/model_head_data \
+    data/qwen2.5-0.5b/long_context/32 \
+    1
+```
+
 #### Nsight Profiling
 
 ![alt text](benchmarks/profiles/images/m17_nsys_profile.png)

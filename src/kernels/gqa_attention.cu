@@ -9,13 +9,34 @@ namespace edgeinfer {
 
 constexpr int MAX_CONTEXT = 128;
 
+template <typename T>
+__device__ __forceinline__ float to_float(T value) {
+    return static_cast<float>(value);
+}
+
+template <>
+__device__ __forceinline__ float to_float<__half>(__half value) {
+    return __half2float(value);
+}
+
+template <typename T>
+__device__ __forceinline__ T from_float(float value) {
+    return static_cast<T>(value);
+}
+
+template <>
+__device__ __forceinline__ __half from_float<__half>(float value) {
+    return __float2half_rn(value);
+}
+
 // One block processes one query head.
 // Each thread handles one dimension.
+template <typename T>
 __global__ void gqa_kernel(
-    const float* q,
-    const float* k,
-    const float* v,
-    float* output,
+    const T* q,
+    const T* k,
+    const T* v,
+    T* output,
     int kv_heads,
     int head_dim,
     int group_size,
@@ -34,7 +55,7 @@ __global__ void gqa_kernel(
     __shared__ float scores[MAX_CONTEXT]; // scores for each token t.
     __shared__ float denom; // denominator for softmax normalization.
 
-    const float* query =
+    const T* query =
         q + (query_index * gridDim.x + head) * head_dim;
 
 
@@ -44,7 +65,7 @@ __global__ void gqa_kernel(
                      * head_dim;
 
         reduction[d] =
-            query[d] * k[offset + d];
+            to_float(query[d]) * to_float(k[offset + d]);
 
         __syncthreads();
 
@@ -91,85 +112,11 @@ __global__ void gqa_kernel(
                      * head_dim;
 
         result += (scores[t] / denom) *
-                  v[offset + d];
+                  to_float(v[offset + d]);
     }
 
     output[(query_index * gridDim.x + head) * head_dim + d] =
-        result;
-}
-
-__global__ void gqa_fp16_kernel(
-    const __half* q,
-    const __half* k,
-    const __half* v,
-    __half* output,
-    int kv_heads,
-    int head_dim,
-    int group_size,
-    int query_start
-) {
-    int head = blockIdx.x;
-    int query_index = blockIdx.y;
-    int d = threadIdx.x;
-    int kv_head = head / group_size;
-    int query_position = query_start + query_index;
-    int length = query_position + 1;
-
-    extern __shared__ float reduction[];
-    __shared__ float scores[MAX_CONTEXT];
-    __shared__ float denom;
-
-    const __half* query =
-        q + (query_index * gridDim.x + head) * head_dim;
-
-    for (int t = 0; t < length; ++t) {
-        int offset = (t * kv_heads + kv_head) * head_dim;
-        float query_value = __half2float(query[d]);
-        float key_value = __half2float(k[offset + d]);
-        reduction[d] = query_value * key_value;
-
-        __syncthreads();
-
-        for (int stride = head_dim / 2;
-             stride > 0; stride >>= 1) {
-            if (d < stride) {
-                reduction[d] += reduction[d + stride];
-            }
-            __syncthreads();
-        }
-
-        if (d == 0) {
-            scores[t] = reduction[0] /
-                        sqrtf(static_cast<float>(head_dim));
-        }
-        __syncthreads();
-    }
-
-    if (d == 0) {
-        float maximum = -INFINITY;
-        for (int t = 0; t < length; ++t) {
-            maximum = fmaxf(maximum, scores[t]);
-        }
-
-        float sum = 0.0f;
-        for (int t = 0; t < length; ++t) {
-            scores[t] = expf(scores[t] - maximum);
-            sum += scores[t];
-        }
-        denom = sum;
-    }
-
-    __syncthreads();
-
-    float result = 0.0f;
-    for (int t = 0; t < length; ++t) {
-        int offset = (t * kv_heads + kv_head) * head_dim;
-        float value = __half2float(v[offset + d]);
-        result += (scores[t] / denom) * value;
-    }
-
-    output[(query_index * gridDim.x + head) * head_dim + d] =
-        __float2half_rn(result);
+        from_float<T>(result);
 }
 
 void gqa_prefill(
@@ -207,8 +154,8 @@ void gqa_prefill(
         head_dim * sizeof(float);
 
     dim3 grid(q_heads, query_tokens);
-    gqa_kernel<<<grid, head_dim,
-                 shared_bytes, stream>>>(
+    gqa_kernel<float><<<grid, head_dim,
+                        shared_bytes, stream>>>(
         q, cache_k, cache_v, output,
         kv_heads, head_dim,
         group, query_start);
@@ -271,7 +218,7 @@ void gqa_prefill_fp16(
     int group = q_heads / kv_heads;
     size_t shared_bytes = head_dim * sizeof(float);
     dim3 grid(q_heads, query_tokens);
-    gqa_fp16_kernel<<<grid, head_dim, shared_bytes, stream>>>(
+    gqa_kernel<__half><<<grid, head_dim, shared_bytes, stream>>>(
         q, cache_k, cache_v, output,
         kv_heads, head_dim, group, query_start);
     CUDA_CHECK(cudaGetLastError());
