@@ -536,6 +536,71 @@ sudo $(which ncu) \
   GPU: RTX 4050 Laptop GPU. Precision: FP16 mixed precision. CUDA/library versions and commit SHA: not recorded.
 
 
+### M19 — CUDA Graph Decode & FP16 Context-Length Benchmarks (2026-12-13)
+
+#### Nsight Profiling
+
+![alt text](benchmarks/profiles/images/m19_nsys_profile.png)
+
+
+**Benchmark summary**
+
+All runs used FP16, a maximum prefill chunk size of 16, 8 generated tokens, and 5 repeats. All **15/15 trials passed** generation correctness.
+
+| Prompt tokens | Model load (ms) | Median prefill + first-token (ms) | Mean decode, 7 tokens (ms) | Median decode (ms) | P95 decode (ms) | Decode-only TPS |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 2154.728 | 13.173 | 50.464 | 50.803 | 51.813 | 137.786 |
+| 64 | 2146.874 | 23.801 | 54.668 | 52.792 | 62.342 | 132.596 |
+| 120 | 2124.127 | 50.577 | 60.136 | 60.156 | 60.185 | 116.364 |
+
+| Prompt tokens | Mean end-to-end (ms) | Median end-to-end (ms) | P95 end-to-end (ms) | End-to-end TPS |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 63.557 | 64.999 | 65.147 | 123.079 |
+| 64 | 79.727 | 76.590 | 90.944 | 104.452 |
+| 120 | 110.979 | 110.744 | 112.004 | 72.239 |
+
+| Prompt tokens | GPU free before model load (MiB) | GPU free after model load (MiB) | GPU free after runs (MiB) | Decrease during model load (MiB) |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 5671.000 | 4617.000 | 4607.000 | 1054.000 |
+| 64 | 5671.000 | 4617.000 | 4607.000 | 1054.000 |
+| 120 | 5671.000 | 4617.000 | 4607.000 | 1054.000 |
+
+- **Core evidence:**
+  - **End-to-End & Decode Throughput:** Compared with M18 (fused FP16 without Graph), median decode latency dropped across all prompt lengths (`52.343 -> 50.803 ms` at 32 tokens, `58.976 -> 52.792 ms` at 64 tokens, `62.683 -> 60.156 ms` at 120 tokens), lifting decode-only TPS to **137.786 TPS** (`prompt=32`) and **132.596 TPS** (`prompt=64`, **+11.7%**), with 120-token decode jitter tightening to within **0.11 ms** across all 5 trials (`60.079–60.185 ms`).
+  - **Nsight Systems Verification (`edgeinfer_graph_32.nsys-rep`, `prompt_len=32`, `gen_len=8`):**
+    - Host `cudaLaunchKernel` calls dropped by **80.5%** (`2,504 -> 488 calls`, `7.36 ms -> 1.43 ms`), replaced by **7 `cudaGraphLaunch` calls** (`0.49 ms` total)—one single graph launch per generated token covering all 24 decoder layers.
+    - Host `cudaDeviceSynchronize` calls fell from **251 $\rightarrow$ 35** and `cudaMemcpy` calls fell from **479 $\rightarrow$ 136**, while dynamic per-step `pos` and `kv_len` updates required only **7 async H2D scalar copies** (`407 ns` average).
+  - **Memory Footprint:** Maintained the **1,054 MiB** model load footprint with zero additional workspace memory overhead.
+- **Architecture decision:**
+  - Captured the entire 24-layer decode forward stack (`tokens == 1`) into a reusable `cudaGraphExec_t` on the first decode step via stream capture, keeping prefill (`tokens > 1`) on the standard chunked execution path.
+  - Stored step-varying `pos` and `kv_len` scalars in fixed device memory (`d_pos`, `d_kv_len`) updated asynchronously before each `cudaGraphLaunch`, allowing both eager capture and graph replay to share identical device-pointer kernels.
+  - Excluded final RMSNorm, LM Head, and host `argmax` from the captured graph boundary to avoid `cudaMemcpyDeviceToHost` synchronization restrictions inside CUDA Graph capture.
+- **Lesson:**
+  - Once FP16 and weight fusion shrink individual kernel runtimes to single-digit microseconds, CUDA Graph capture effectively eliminates host-side dispatch gaps and scheduling variance across multi-layer decode loops.
+  - With host orchestration overhead reduced to minimal levels and FP16 memory bandwidth saturated (~89%–93% DRAM utilization), further major decode speedups require reducing weight bytes directly via **W4A16 (INT4 weight-only quantization)**.
+- **Reproduce:**
+```bash
+./build/benchmarks/benchmark_generate data/qwen2.5-0.5b data/qwen2.5-0.5b/model_head_data data/qwen2.5-0.5b/long_context/32 5 fp16
+./build/benchmarks/benchmark_generate data/qwen2.5-0.5b data/qwen2.5-0.5b/model_head_data data/qwen2.5-0.5b/long_context/64 5 fp16
+./build/benchmarks/benchmark_generate data/qwen2.5-0.5b data/qwen2.5-0.5b/model_head_data data/qwen2.5-0.5b/long_context/120 5 fp16
+
+nsys profile \
+  --trace=cuda,nvtx,cublas \
+  --capture-range=cudaProfilerApi \
+  --sample=none \
+  --force-overwrite=true \
+  --output=benchmarks/profiles/edgeinfer_graph_32 \
+  ./build/benchmarks/benchmark_generate \
+    data/qwen2.5-0.5b \
+    data/qwen2.5-0.5b/model_head_data \
+    data/qwen2.5-0.5b/long_context/32 \
+    1 fp16
+
+```
+  GPU: RTX 4050 Laptop GPU. Precision: FP16 mixed precision. CUDA/library versions and commit SHA: not recorded.
+
+
+
 ## Next experiment / entry template
 
 ### M12 — Official Hugging Face native Layer 0 cross-check (PENDING)
