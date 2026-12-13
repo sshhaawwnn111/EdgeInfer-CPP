@@ -30,4 +30,22 @@ void apply_rope_fp16(
     cudaStream_t stream = nullptr
 );
 
+void apply_rope_dynamic(
+    const float* input,
+    float* output,
+    int heads,
+    int head_dim,
+    const int* position,
+    cudaStream_t stream = nullptr
+);
+
+void apply_rope_dynamic(
+    const __half* input,
+    __half* output,
+    int heads,
+    int head_dim,
+    const int* position,
+    cudaStream_t stream = nullptr
+);
+
 }

@@ -55,17 +55,17 @@ public:
 
     // input/output: device [tokens, 896]. Decode requires tokens == 1;
     // prefill uses causal attention across the appended token batch.
+    template <typename T>
     void forward(
-        const float* x,
-        float* output,
+        const T* x,
+        T* output,
         int tokens,
-        bool decode);
+        bool decode,
+        const int* device_position = nullptr,
+        const int* device_cache_length = nullptr,
+        cudaStream_t stream = nullptr);
 
-    void forward(
-        const __half* x,
-        __half* output,
-        int tokens,
-        bool decode);
+    void commit_decode();
 
     void reset();
 
@@ -77,7 +77,10 @@ private:
         const T* x,
         T* output,
         int tokens,
-        bool decode);
+        bool decode,
+        const int* device_position = nullptr,
+        const int* device_cache_length = nullptr,
+        cudaStream_t stream = nullptr);
 
     cublasHandle_t handle_;
     const float* wqkv_ = nullptr;
@@ -99,5 +102,23 @@ private:
     CudaBuffer rk_;
     CudaBuffer context_;
 };
+
+extern template void AttentionLayer::forward<float>(
+    const float* x,
+    float* output,
+    int tokens,
+    bool decode,
+    const int* device_position,
+    const int* device_cache_length,
+    cudaStream_t stream);
+
+extern template void AttentionLayer::forward<__half>(
+    const __half* x,
+    __half* output,
+    int tokens,
+    bool decode,
+    const int* device_position,
+    const int* device_cache_length,
+    cudaStream_t stream);
 
 } // namespace edgeinfer

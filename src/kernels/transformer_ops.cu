@@ -135,6 +135,23 @@ __global__ void residual_kernel(
     }
 }
 
+template <typename T>
+__global__ void append_kv_cache_kernel(
+    const T* keys,
+    const T* values,
+    T* key_cache,
+    T* value_cache,
+    const int* position,
+    int elements_per_token
+) {
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    if (index < elements_per_token) {
+        const int offset = *position * elements_per_token + index;
+        key_cache[offset] = keys[index];
+        value_cache[offset] = values[index];
+    }
+}
+
 void rmsnorm_fp32(
     const float* x, const float* gamma, float* out,
     int tokens, int hidden, float eps, cudaStream_t stream)
@@ -304,6 +321,46 @@ void silu_mul_interleaved_fp16(
     silu_mul_interleaved_kernel<__half>
         <<<blocks, 256, 0, stream>>>(
             gate_up, out, features, elements);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void append_kv_cache_fp32(
+    const float* keys, const float* values,
+    float* key_cache, float* value_cache,
+    const int* position, int elements_per_token,
+    cudaStream_t stream
+) {
+    if (!keys || !values || !key_cache || !value_cache ||
+        !position || elements_per_token <= 0) {
+        throw std::invalid_argument(
+            "Invalid FP32 KV-cache append arguments");
+    }
+
+    const int blocks =
+        (elements_per_token + 255) / 256;
+    append_kv_cache_kernel<float><<<blocks, 256, 0, stream>>>(
+        keys, values, key_cache, value_cache,
+        position, elements_per_token);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void append_kv_cache_fp16(
+    const __half* keys, const __half* values,
+    __half* key_cache, __half* value_cache,
+    const int* position, int elements_per_token,
+    cudaStream_t stream
+) {
+    if (!keys || !values || !key_cache || !value_cache ||
+        !position || elements_per_token <= 0) {
+        throw std::invalid_argument(
+            "Invalid FP16 KV-cache append arguments");
+    }
+
+    const int blocks =
+        (elements_per_token + 255) / 256;
+    append_kv_cache_kernel<__half><<<blocks, 256, 0, stream>>>(
+        keys, values, key_cache, value_cache,
+        position, elements_per_token);
     CUDA_CHECK(cudaGetLastError());
 }
 

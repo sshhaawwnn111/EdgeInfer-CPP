@@ -35,7 +35,8 @@ __global__ void rope_kernel(
     int heads,
     int head_dim,
     int position_start,
-    float theta_base
+    float theta_base,
+    const int* dynamic_position
 ) {
     int head = blockIdx.x;
     int token = blockIdx.y;
@@ -45,7 +46,9 @@ __global__ void rope_kernel(
     if (j >= half) return;
 
     int offset = (token * heads + head) * head_dim;
-    int position = position_start + token;
+    int position = dynamic_position
+        ? *dynamic_position + token
+        : position_start + token;
     float angle = static_cast<float>(position) *
         powf(theta_base, -2.0f * j / head_dim);
 
@@ -93,7 +96,7 @@ void apply_rope(
 
     rope_kernel<float><<<grid, threads, 0, stream>>>(
         input, output, heads,
-        head_dim, position_start, theta_base);
+        head_dim, position_start, theta_base, nullptr);
 
     CUDA_CHECK(cudaGetLastError());
 }
@@ -131,7 +134,52 @@ void apply_rope_fp16(
 
     rope_kernel<__half><<<grid, threads, 0, stream>>>(
         input, output, heads, head_dim,
-        position_start, theta_base);
+        position_start, theta_base, nullptr);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void apply_rope_dynamic(
+    const float* input,
+    float* output,
+    int heads,
+    int head_dim,
+    const int* position,
+    cudaStream_t stream
+) {
+    if (!input || !output || !position || heads <= 0 ||
+        head_dim <= 0 || head_dim % 2 != 0) {
+        throw std::invalid_argument(
+            "Invalid dynamic RoPE arguments");
+    }
+
+    constexpr int threads = 128;
+    const int half = head_dim / 2;
+    dim3 grid(heads, 1, (half + threads - 1) / threads);
+    rope_kernel<float><<<grid, threads, 0, stream>>>(
+        input, output, heads, head_dim, 0, 1000000.0f, position);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void apply_rope_dynamic(
+    const __half* input,
+    __half* output,
+    int heads,
+    int head_dim,
+    const int* position,
+    cudaStream_t stream
+) {
+    if (!input || !output || !position || heads <= 0 ||
+        head_dim <= 0 || head_dim % 2 != 0) {
+        throw std::invalid_argument(
+            "Invalid dynamic FP16 RoPE arguments");
+    }
+
+    constexpr int threads = 128;
+    const int half = head_dim / 2;
+    dim3 grid(heads, 1, (half + threads - 1) / threads);
+    rope_kernel<__half><<<grid, threads, 0, stream>>>(
+        input, output, heads, 
+        head_dim, 0, 1000000.0f, position);
     CUDA_CHECK(cudaGetLastError());
 }
 

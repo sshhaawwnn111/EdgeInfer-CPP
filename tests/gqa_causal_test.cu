@@ -64,7 +64,7 @@ bool compare_fp16(
     return passed;
 }
 
-std::vector<float> cpu_gqa_prefill(
+std::vector<float> cpu_gqa_causal(
     const std::vector<float>& q,
     const std::vector<float>& k,
     const std::vector<float>& v
@@ -128,7 +128,7 @@ int main() {
             CACHE_LENGTH * KV_HEADS * HEAD_DIM, 0.7f);
         auto v = make_data(
             CACHE_LENGTH * KV_HEADS * HEAD_DIM, 1.1f);
-        auto expected = cpu_gqa_prefill(q, k, v);
+        auto expected = cpu_gqa_causal(q, k, v);
 
         CudaBuffer dq(q.size() * sizeof(float));
         CudaBuffer dk(k.size() * sizeof(float));
@@ -138,7 +138,7 @@ int main() {
         dk.copy_from_host(k.data(), dk.size_bytes());
         dv.copy_from_host(v.data(), dv.size_bytes());
 
-        edgeinfer::gqa_prefill(
+        edgeinfer::gqa_causal(
             dq.as<float>(),
             dk.as<float>(),
             dv.as<float>(),
@@ -182,7 +182,7 @@ int main() {
         dv_fp16.copy_from_host(
             v_fp16.data(), v_fp16.size() * sizeof(__half));
 
-        edgeinfer::gqa_prefill_fp16(
+        edgeinfer::gqa_causal_fp16(
             dq_fp16.as<__half>(),
             dk_fp16.as<__half>(),
             dv_fp16.as<__half>(),
@@ -215,7 +215,7 @@ int main() {
             last_query_fp16.data(),
             last_query_fp16.size() * sizeof(__half));
 
-        edgeinfer::gqa_decode_fp16(
+        edgeinfer::gqa_causal_fp16(
             dlast_query.as<__half>(),
             dk_fp16.as<__half>(),
             dv_fp16.as<__half>(),
@@ -223,6 +223,8 @@ int main() {
             Q_HEADS,
             KV_HEADS,
             HEAD_DIM,
+            CACHE_LENGTH - 1,
+            1,
             CACHE_LENGTH);
 
         std::vector<float> decode_expected(

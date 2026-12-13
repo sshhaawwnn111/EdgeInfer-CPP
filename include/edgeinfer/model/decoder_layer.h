@@ -54,17 +54,17 @@ public:
 
     // Input/output: GPU [tokens, 896]. Decode requires tokens == 1;
     // prefill applies causal attention to the appended token batch.
+    template <typename T>
     void forward(
-        const float* x,
-        float* output,
+        const T* x,
+        T* output,
         int tokens,
-        bool decode);
+        bool decode,
+        const int* device_position = nullptr,
+        const int* device_cache_length = nullptr,
+        cudaStream_t stream = nullptr);
 
-    void forward(
-        const __half* x,
-        __half* output,
-        int tokens,
-        bool decode);
+    void commit_decode();
 
     void reset();
 
@@ -77,7 +77,10 @@ private:
         T* output,
         int tokens,
         const DecoderWeightsT<T>& weights,
-        bool decode);
+        bool decode,
+        const int* device_position = nullptr,
+        const int* device_cache_length = nullptr,
+        cudaStream_t stream = nullptr);
 
     cublasHandle_t handle_;
     DecoderWeights weights_{};
@@ -94,5 +97,23 @@ private:
     CudaBuffer activated_;
     CudaBuffer mlp_out_;
 };
+
+extern template void DecoderLayer::forward<float>(
+    const float* x,
+    float* output,
+    int tokens,
+    bool decode,
+    const int* device_position,
+    const int* device_cache_length,
+    cudaStream_t stream);
+
+extern template void DecoderLayer::forward<__half>(
+    const __half* x,
+    __half* output,
+    int tokens,
+    bool decode,
+    const int* device_position,
+    const int* device_cache_length,
+    cudaStream_t stream);
 
 } // namespace edgeinfer

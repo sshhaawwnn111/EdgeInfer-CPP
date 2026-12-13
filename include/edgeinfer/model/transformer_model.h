@@ -47,17 +47,17 @@ public:
     // input/output: device [tokens, H]. Decode requires tokens == 1;
     // prefill automatically processes tokens in configured-size chunks.
     // input and output must not alias.
+    template <typename T>
     void forward(
-        const float* input,
-        float* output,
+        const T* input,
+        T* output,
         int tokens,
         bool decode);
 
-    void forward(
-        const __half* input,
-        __half* output,
-        int tokens,
-        bool decode);
+    template <typename T>
+    void forward_decode_graph(
+        const T* input,
+        T* output);
 
     void reset();
 
@@ -81,6 +81,9 @@ private:
         int tokens,
         bool decode);
 
+    template <typename T>
+    void capture_decode_graph();
+
     // CublasHandle must outlive all DecoderLayers.
     CublasHandle handle_;
 
@@ -92,6 +95,34 @@ private:
 
     CudaBuffer buffer_a_;
     CudaBuffer buffer_b_;
+    CudaBuffer graph_input_;
+    CudaBuffer graph_output_;
+    CudaBuffer decode_state_;
+    int* decode_state_host_ = nullptr;
+    cudaStream_t decode_stream_ = nullptr;
+    cudaEvent_t decode_complete_ = nullptr;
+    cudaGraph_t decode_graph_ = nullptr;
+    cudaGraphExec_t decode_graph_exec_ = nullptr;
 };
+
+extern template void TransformerModel::forward_decode_graph<float>(
+    const float* input,
+    float* output);
+
+extern template void TransformerModel::forward_decode_graph<__half>(
+    const __half* input,
+    __half* output);
+
+extern template void TransformerModel::forward<float>(
+    const float* input,
+    float* output,
+    int tokens,
+    bool decode);
+
+extern template void TransformerModel::forward<__half>(
+    const __half* input,
+    __half* output,
+    int tokens,
+    bool decode);
 
 } // namespace edgeinfer

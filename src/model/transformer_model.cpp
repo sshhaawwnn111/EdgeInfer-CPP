@@ -3,6 +3,7 @@
 #include "edgeinfer/core/cuda_check.h"
 #include "edgeinfer/model/decoder_layer.h"
 #include "edgeinfer/runtime/model_weights.h"
+#include "edgeinfer/model/typed_ops.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -25,15 +26,6 @@ int validate_model_limits(int max_tokens, int max_prefill_tokens) {
     }
 
     return max_prefill_tokens;
-}
-
-std::size_t activation_buffer_bytes(
-    int tokens,
-    int features,
-    std::size_t element_size = sizeof(float)
-) {
-    return static_cast<std::size_t>(tokens) *
-           static_cast<std::size_t>(features) * element_size;
 }
 
 } // namespace
@@ -64,22 +56,25 @@ public:
         }
     }
 
+    template <typename T>
     void forward(
-        const float* x,
-        float* output,
+        const T* x,
+        T* output,
         int tokens,
-        bool decode
+        bool decode,
+        const int* device_position = nullptr,
+        const int* device_cache_length = nullptr,
+        cudaStream_t stream = nullptr
     ) {
-        decoder_->forward(x, output, tokens, decode);
+        static_assert(
+            std::is_same_v<T, float> || std::is_same_v<T, __half>);
+        decoder_->forward(
+            x, output, tokens, decode,
+            device_position, device_cache_length, stream);
     }
 
-    void forward(
-        const __half* x,
-        __half* output,
-        int tokens,
-        bool decode
-    ) {
-        decoder_->forward(x, output, tokens, decode);
+    void commit_decode() {
+        decoder_->commit_decode();
     }
 
     void reset() {
@@ -126,14 +121,23 @@ TransformerModel::TransformerModel(
       max_prefill_tokens_(
           validate_model_limits(max_tokens, max_prefill_tokens)),
       precision_(precision),
-      buffer_a_(activation_buffer_bytes(
+      buffer_a_(model_detail::activation_buffer_bytes(
           max_prefill_tokens_, H,
           precision_ == ModelWeightPrecision::FP16
               ? sizeof(__half) : sizeof(float))),
-      buffer_b_(activation_buffer_bytes(
+      buffer_b_(model_detail::activation_buffer_bytes(
           max_prefill_tokens_, H,
           precision_ == ModelWeightPrecision::FP16
-              ? sizeof(__half) : sizeof(float)))
+              ? sizeof(__half) : sizeof(float))),
+      graph_input_(model_detail::activation_buffer_bytes(
+          1, H,
+          precision_ == ModelWeightPrecision::FP16
+              ? sizeof(__half) : sizeof(float))),
+      graph_output_(model_detail::activation_buffer_bytes(
+          1, H,
+          precision_ == ModelWeightPrecision::FP16
+              ? sizeof(__half) : sizeof(float))),
+      decode_state_(2 * sizeof(int))
 {
     if (precision_ != ModelWeightPrecision::FP32 &&
         precision_ != ModelWeightPrecision::FP16) {
@@ -161,26 +165,161 @@ TransformerModel::TransformerModel(
             )
         );
     }
+
+    CUDA_CHECK(cudaHostAlloc(
+        reinterpret_cast<void**>(&decode_state_host_),
+        2 * sizeof(int), cudaHostAllocPortable));
+    CUDA_CHECK(cudaStreamCreateWithFlags(
+        &decode_stream_, cudaStreamNonBlocking));
+    CUDA_CHECK(cudaEventCreateWithFlags(
+        &decode_complete_, cudaEventDisableTiming));
 }
 
-TransformerModel::~TransformerModel() = default;
+TransformerModel::~TransformerModel() {
+    if (decode_stream_) {
+        cudaStreamSynchronize(decode_stream_);
+    }
+    if (decode_graph_exec_) {
+        cudaGraphExecDestroy(decode_graph_exec_);
+    }
+    if (decode_graph_) {
+        cudaGraphDestroy(decode_graph_);
+    }
+    if (decode_state_host_) {
+        cudaFreeHost(decode_state_host_);
+    }
+    if (decode_complete_) {
+        cudaEventDestroy(decode_complete_);
+    }
+    if (decode_stream_) {
+        cudaStreamDestroy(decode_stream_);
+    }
+}
 
+template <typename T>
 void TransformerModel::forward(
-    const float* input,
-    float* output,
+    const T* input,
+    T* output,
     int tokens,
     bool decode
 ) {
+    static_assert(
+        std::is_same_v<T, float> || std::is_same_v<T, __half>);
     run(input, output, tokens, decode);
 }
 
-void TransformerModel::forward(
-    const __half* input,
-    __half* output,
-    int tokens,
-    bool decode
+template <typename T>
+void TransformerModel::forward_decode_graph(
+    const T* input,
+    T* output
 ) {
-    run(input, output, tokens, decode);
+    static_assert(
+        std::is_same_v<T, float> || std::is_same_v<T, __half>);
+
+    constexpr ModelWeightPrecision expected_precision =
+        std::is_same_v<T, float>
+            ? ModelWeightPrecision::FP32
+            : ModelWeightPrecision::FP16;
+    if (precision_ != expected_precision) {
+        throw std::invalid_argument(
+            "Graph decode input precision does not match model");
+    }
+    if (!input || !output || input == output) {
+        throw std::invalid_argument(
+            "Invalid or aliased graph decode tensors");
+    }
+
+    const int position = cache_length();
+    if (!cache_lengths_equal(position)) {
+        throw std::runtime_error(
+            "Decoder KV cache lengths disagree");
+    }
+    if (position >= max_context()) {
+        throw std::out_of_range("Model KV cache full");
+    }
+
+    if (!decode_graph_exec_) {
+        capture_decode_graph<T>();
+    }
+
+    decode_state_host_[0] = position;
+    decode_state_host_[1] = position + 1;
+    CUDA_CHECK(cudaMemcpyAsync(
+        decode_state_.data(), decode_state_host_,
+        2 * sizeof(int), cudaMemcpyHostToDevice, decode_stream_));
+    CUDA_CHECK(cudaMemcpyAsync(
+        graph_input_.data(), input, H * sizeof(T),
+        cudaMemcpyDeviceToDevice, decode_stream_));
+    CUDA_CHECK(cudaGraphLaunch(decode_graph_exec_, decode_stream_));
+
+    for (auto& layer : layers_) {
+        layer->commit_decode();
+    }
+
+    CUDA_CHECK(cudaMemcpyAsync(
+        output, graph_output_.data(), H * sizeof(T),
+        cudaMemcpyDeviceToDevice, decode_stream_));
+    CUDA_CHECK(cudaEventRecord(decode_complete_, decode_stream_));
+    CUDA_CHECK(cudaStreamWaitEvent(
+        nullptr, decode_complete_, 0));
+}
+
+template <typename T>
+void TransformerModel::capture_decode_graph() {
+    CUDA_CHECK(cudaStreamSynchronize(nullptr));
+
+    const int position = cache_length();
+    decode_state_host_[0] = position;
+    decode_state_host_[1] = position + 1;
+    CUDA_CHECK(cudaMemcpy(
+        decode_state_.data(), decode_state_host_,
+        2 * sizeof(int), cudaMemcpyHostToDevice));
+
+    handle_.set_stream(decode_stream_);
+    bool capture_active = false;
+    try {
+        CUDA_CHECK(cudaStreamBeginCapture(
+            decode_stream_, cudaStreamCaptureModeThreadLocal));
+        capture_active = true;
+
+        const T* current = graph_input_.as<T>();
+        for (std::size_t i = 0; i < layers_.size(); ++i) {
+            T* next = (i + 1 == layers_.size())
+                ? graph_output_.as<T>()
+                : ((i % 2 == 0)
+                    ? buffer_a_.as<T>()
+                    : buffer_b_.as<T>());
+            layers_[i]->forward(
+                current, next,
+                1, true,
+                decode_state_.as<int>(),
+                decode_state_.as<int>() + 1,
+                decode_stream_);
+            current = next;
+        }
+
+        CUDA_CHECK(cudaStreamEndCapture(
+            decode_stream_, &decode_graph_));
+        capture_active = false;
+        CUDA_CHECK(cudaGraphInstantiate(
+            &decode_graph_exec_, decode_graph_,
+            nullptr, nullptr, 0));
+        handle_.set_stream(nullptr);
+    } catch (...) {
+        if (capture_active) {
+            cudaGraph_t failed_graph = nullptr;
+            cudaStreamEndCapture(decode_stream_, &failed_graph);
+            if (failed_graph) {
+                cudaGraphDestroy(failed_graph);
+            }
+        }
+        if (decode_graph_) {
+            cudaGraphDestroy(decode_graph_);
+            decode_graph_ = nullptr;
+        }
+        handle_.set_stream(nullptr);
+        throw;
+    }
 }
 
 template <typename T>
@@ -225,12 +364,22 @@ void TransformerModel::run(
             throw std::out_of_range("Model KV cache full");
         }
 
+        decode_state_host_[0] = initial_cache_length;
+        decode_state_host_[1] = initial_cache_length + 1;
+        CUDA_CHECK(cudaMemcpyAsync(
+            decode_state_.data(), decode_state_host_,
+            2 * sizeof(int), cudaMemcpyHostToDevice, nullptr));
+
         const T* current = input;
         for (std::size_t i = 0; i < layers_.size(); ++i) {
             T* next = (i % 2 == 0)
                 ? buffer_a_.as<T>()
                 : buffer_b_.as<T>();
-            layers_[i]->forward(current, next, 1, true);
+            layers_[i]->forward(
+                current, next, 1, true,
+                decode_state_.as<int>(),
+                decode_state_.as<int>() + 1);
+            layers_[i]->commit_decode();
             current = next;
         }
 
@@ -276,6 +425,8 @@ void TransformerModel::run(
 }
 
 void TransformerModel::reset() {
+    CUDA_CHECK(cudaStreamSynchronize(nullptr));
+    CUDA_CHECK(cudaStreamSynchronize(decode_stream_));
     for (auto& layer : layers_) {
         layer->reset();
     }
@@ -304,5 +455,25 @@ bool TransformerModel::cache_lengths_equal(int length) const {
     }
     return true;
 }
+
+template void TransformerModel::forward_decode_graph<float>(
+    const float* input,
+    float* output);
+
+template void TransformerModel::forward_decode_graph<__half>(
+    const __half* input,
+    __half* output);
+
+template void TransformerModel::forward<float>(
+    const float* input,
+    float* output,
+    int tokens,
+    bool decode);
+
+template void TransformerModel::forward<__half>(
+    const __half* input,
+    __half* output,
+    int tokens,
+    bool decode);
 
 } // namespace edgeinfer

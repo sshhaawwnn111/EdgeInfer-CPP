@@ -34,6 +34,20 @@ public:
         int tokens
     );
 
+    void append_decode_graph(
+        const float* device_k,
+        const float* device_v,
+        const int* device_position,
+        cudaStream_t stream = nullptr);
+
+    void append_decode_graph(
+        const __half* device_k,
+        const __half* device_v,
+        const int* device_position,
+        cudaStream_t stream = nullptr);
+
+    void commit_append(int tokens);
+
     // Logical reset, no memory allocation or clearing.
     void reset();
 

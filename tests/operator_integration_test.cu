@@ -178,12 +178,13 @@ int main() {
                 dv.as<float>(),
                 1);
 
-            edgeinfer::gqa_decode(
+            edgeinfer::gqa_causal(
                 rq.as<float>(),
                 cache.keys(),
                 cache.values(),
                 dout.as<float>(),
                 QH, KVH, D,
+                pos, 1,
                 cache.length());
 
             CUDA_CHECK(cudaDeviceSynchronize());

@@ -1,6 +1,7 @@
 #include "edgeinfer/runtime/kv_cache.h"
 
 #include "edgeinfer/core/cuda_check.h"
+#include "edgeinfer/kernels/transformer_ops.h"
 
 #include <limits>
 #include <stdexcept>
@@ -52,6 +53,60 @@ void KVCache::append_fp16(
         device_k, device_v, tokens, sizeof(__half));
 }
 
+void KVCache::append_decode_graph(
+    const float* device_k,
+    const float* device_v,
+    const int* device_position,
+    cudaStream_t stream
+) {
+    if (storage_type_ != KVCacheStorageType::FP32) {
+        throw std::invalid_argument(
+            "FP32 graph append used with non-FP32 KVCache");
+    }
+    if (!device_k || !device_v || !device_position ||
+        length_ >= capacity_) {
+        throw std::out_of_range(
+            "Invalid FP32 graph KV-cache append");
+    }
+
+    edgeinfer::append_kv_cache_fp32(
+        device_k, device_v,
+        keys_.as<float>(), values_.as<float>(),
+        device_position,
+        static_cast<int>(elements_per_token_), stream);
+}
+
+void KVCache::append_decode_graph(
+    const __half* device_k,
+    const __half* device_v,
+    const int* device_position,
+    cudaStream_t stream
+) {
+    if (storage_type_ != KVCacheStorageType::FP16) {
+        throw std::invalid_argument(
+            "FP16 graph append used with non-FP16 KVCache");
+    }
+    if (!device_k || !device_v || !device_position ||
+        length_ >= capacity_) {
+        throw std::out_of_range(
+            "Invalid FP16 graph KV-cache append");
+    }
+
+    edgeinfer::append_kv_cache_fp16(
+        device_k, device_v,
+        keys_.as<__half>(), values_.as<__half>(),
+        device_position,
+        static_cast<int>(elements_per_token_), stream);
+}
+
+void KVCache::commit_append(int tokens) {
+    if (tokens <= 0 || tokens > capacity_ - length_) {
+        throw std::out_of_range(
+            "KVCache commit exceeds remaining capacity");
+    }
+    length_ += tokens;
+}
+
 void KVCache::append_bytes(
     const void* device_k,
     const void* device_v,
@@ -87,7 +142,7 @@ void KVCache::append_bytes(
         dst_v, device_v, bytes,
         cudaMemcpyDeviceToDevice));
 
-    length_ += tokens;
+    commit_append(tokens);
 }
 
 void KVCache::reset() {

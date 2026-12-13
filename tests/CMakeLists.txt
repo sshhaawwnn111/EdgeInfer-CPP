@@ -30,11 +30,11 @@ target_link_libraries(attention_layer_test
     PRIVATE edgeinfer
 )
 
-add_executable(gqa_prefill_test
-    gqa_prefill_test.cu
+add_executable(gqa_causal_test
+    gqa_causal_test.cu
 )
 
-target_link_libraries(gqa_prefill_test
+target_link_libraries(gqa_causal_test
     PRIVATE edgeinfer
 )
 
@@ -131,8 +131,8 @@ add_test(
 )
 
 add_test(
-    NAME BatchedGQACorrectness
-    COMMAND gqa_prefill_test
+    NAME CausalGQACorrectness
+    COMMAND gqa_causal_test
 )
 
 add_test(

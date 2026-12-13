@@ -57,4 +57,16 @@ void silu_mul_interleaved_fp16(
     int tokens, int features,
     cudaStream_t stream = nullptr);
 
+void append_kv_cache_fp32(
+    const float* keys, const float* values,
+    float* key_cache, float* value_cache,
+    const int* position, int elements_per_token,
+    cudaStream_t stream = nullptr);
+
+void append_kv_cache_fp16(
+    const __half* keys, const __half* values,
+    __half* key_cache, __half* value_cache,
+    const int* position, int elements_per_token,
+    cudaStream_t stream = nullptr);
+
 }

@@ -241,8 +241,8 @@ public:
         const T* embedding =
             embedding_gpu_.as<T>() +
             static_cast<std::size_t>(token_id) * H;
-        model_.forward(
-            embedding, decoder_output_.as<T>(), 1, true);
+        model_.forward_decode_graph(
+            embedding, decoder_output_.as<T>());
         return compute_logits(decoder_output_.as<T>());
     }
 
