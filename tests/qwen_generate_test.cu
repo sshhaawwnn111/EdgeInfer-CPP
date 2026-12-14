@@ -11,17 +11,15 @@ namespace fs = std::filesystem;
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 4) {
+        if (argc != 3) {
             std::cerr
                 << "Usage: qwen_generate_test "
-                << "<layers_root> <head_dir> "
-                << "<reference_dir>\n";
+                << "<model_dir> <reference_dir>\n";
             return 1;
         }
 
-        const fs::path layers_root(argv[1]);
-        const fs::path head_dir(argv[2]);
-        const fs::path reference_dir(argv[3]);
+        const fs::path model_dir(argv[1]);
+        const fs::path reference_dir(argv[2]);
 
         using edgeinfer::io::TensorLoader;
 
@@ -36,7 +34,7 @@ int main(int argc, char** argv) {
                 edgeinfer::InferenceEngine::VOCAB_SIZE);
 
         edgeinfer::InferenceEngine engine(
-            layers_root, head_dir, 2);
+            model_dir, edgeinfer::ModelWeightPrecision::FP32, 2);
 
         const auto actual = engine.generate(
             prompt,
@@ -87,10 +85,7 @@ int main(int argc, char** argv) {
             << "\n";
 
         edgeinfer::InferenceEngine fp16_engine(
-            layers_root,
-            head_dir,
-            2,
-            edgeinfer::ModelWeightPrecision::FP16);
+            model_dir, edgeinfer::ModelWeightPrecision::FP16, 2);
         const auto fp16_actual = fp16_engine.generate(
             prompt,
             static_cast<int>(expected.size()));

@@ -35,11 +35,12 @@ public:
     LayerState(
         cublasHandle_t handle,
         const std::filesystem::path& directory,
+        std::size_t layer_index,
         int max_tokens,
         int max_prefill_tokens,
         ModelWeightPrecision precision
     )
-        : weights_(directory, precision)
+        : weights_(directory, precision, layer_index)
     {
         if (precision == ModelWeightPrecision::FP32) {
             decoder_ = std::make_unique<DecoderLayer>(
@@ -157,10 +158,10 @@ TransformerModel::TransformerModel(
 
     layers_.reserve(directories.size());
 
-    for (const auto& directory : directories) {
+    for (std::size_t i = 0; i < directories.size(); ++i) {
         layers_.push_back(
             std::make_unique<LayerState>(
-                handle_.get(), directory,
+                handle_.get(), directories[i], i,
                 max_tokens, max_prefill_tokens, precision_
             )
         );

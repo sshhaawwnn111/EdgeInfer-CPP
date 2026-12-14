@@ -29,25 +29,23 @@ constexpr int MAX_PREFILL_TOKENS = 16;
 
 int main(int argc, char** argv) {
     try {
-        if (argc < 4 || argc > 6) {
+        if (argc < 3 || argc > 5) {
             std::cerr
                 << "Usage: benchmark_generate "
-                << "<model_root> <head_dir> "
-                << "<reference_dir> [repeats] "
+                << "<model_dir> <reference_dir> [repeats] "
                 << "[fp32|fp16]\n";
             return 1;
         }
 
-        const fs::path model_root = argv[1];
-        const fs::path head_dir = argv[2];
-        const fs::path reference_dir = argv[3];
+        const fs::path model_path = argv[1];
+        const fs::path reference_dir = argv[2];
 
         int repeats = 5;
         edgeinfer::ModelWeightPrecision precision =
             edgeinfer::ModelWeightPrecision::FP32;
 
-        if (argc >= 5) {
-            const std::string arg = argv[4];
+        if (argc >= 4) {
+            const std::string arg = argv[3];
             size_t consumed = 0;
             // consumed will be set to the number of characters processed by std::stoi.
             repeats = std::stoi(arg, &consumed);
@@ -59,8 +57,8 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (argc == 6) {
-            const std::string arg = argv[5];
+        if (argc == 5) {
+            const std::string arg = argv[4];
             if (arg == "fp32") {
                 precision =
                     edgeinfer::ModelWeightPrecision::FP32;
@@ -109,8 +107,7 @@ int main(int argc, char** argv) {
         auto load_start = Clock::now();
 
         InferenceEngine engine(
-            model_root, head_dir, MAX_PREFILL_TOKENS,
-            precision);
+            model_path, precision, MAX_PREFILL_TOKENS);
 
         CUDA_CHECK(cudaDeviceSynchronize());
         auto load_end = Clock::now();

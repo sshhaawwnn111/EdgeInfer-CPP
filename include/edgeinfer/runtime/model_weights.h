@@ -25,8 +25,9 @@ public:
     static constexpr std::size_t TENSOR_COUNT = 12;
 
     explicit ModelWeights(
-        const std::filesystem::path& layer_directory,
-        ModelWeightPrecision precision = ModelWeightPrecision::FP32
+        const std::filesystem::path& safetensors_file,
+        ModelWeightPrecision precision = ModelWeightPrecision::FP32,
+        std::size_t layer_index = 0
     );
 
     ModelWeights(const ModelWeights&) = delete;

@@ -1,7 +1,7 @@
 
 #include "edgeinfer/runtime/inference_engine.h"
 
-#include "edgeinfer/io/tensor_loader.h"
+#include "edgeinfer/io/safetensors_loader.h"
 #include "edgeinfer/model/transformer_model.h"
 #include "edgeinfer/kernels/transformer_ops.h"
 #include "edgeinfer/kernels/linear.h"
@@ -30,59 +30,17 @@ constexpr int NUM_LAYERS = 24;
 constexpr int CONTEXT = InferenceEngine::MAX_CONTEXT;
 
 std::vector<fs::path> find_layers(
-    const fs::path& root
+    const fs::path& model_path
 ) {
-    std::vector<fs::path> paths;
-    paths.reserve(NUM_LAYERS);
-
-    for (int i = 0; i < NUM_LAYERS; ++i) {
-        const std::string name =
-            "layer" + std::to_string(i);
-
-        const fs::path with_suffix =
-            root / (name + "_data");
-
-        const fs::path without_suffix =
-            root / name;
-
-        if (fs::is_directory(with_suffix)) {
-            paths.push_back(with_suffix);
-        } else if (fs::is_directory(without_suffix)) {
-            paths.push_back(without_suffix);
-        } else {
-            throw std::runtime_error(
-                "Missing decoder directory: " + name);
-        }
+    const fs::path safetensors_file =
+        fs::is_regular_file(model_path)
+            ? model_path
+            : model_path / "model.safetensors";
+    if (!fs::is_regular_file(safetensors_file)) {
+        throw std::runtime_error(
+            "Missing model.safetensors: " + safetensors_file.string());
     }
-
-    return paths;
-}
-
-CudaBuffer upload(const std::vector<float>& values) {
-    CudaBuffer device(
-        values.size() * sizeof(float));
-
-    device.copy_from_host(
-        values.data(),
-        device.size_bytes());
-
-    return device;
-}
-
-CudaBuffer upload_fp16(const std::vector<float>& values) {
-    std::vector<__half> half_values(values.size());
-    for (std::size_t i = 0; i < values.size(); ++i) {
-        half_values[i] = __float2half_rn(values[i]);
-        if (!std::isfinite(__half2float(half_values[i]))) {
-            throw std::runtime_error(
-                "FP16 conversion overflow in inference weights");
-        }
-    }
-
-    CudaBuffer device(half_values.size() * sizeof(__half));
-    device.copy_from_host(
-        half_values.data(), device.size_bytes());
-    return device;
+    return std::vector<fs::path>(NUM_LAYERS, safetensors_file);
 }
 
 std::size_t element_size(ModelWeightPrecision precision) {
@@ -90,40 +48,54 @@ std::size_t element_size(ModelWeightPrecision precision) {
         ? sizeof(__half) : sizeof(float);
 }
 
+CudaBuffer load_head_tensor(
+    const fs::path& source,
+    const std::string& safetensors_name,
+    const std::vector<std::size_t>& shape,
+    ModelWeightPrecision precision
+) {
+    const fs::path safetensors_path =
+        fs::is_regular_file(source) ? source : source / "model.safetensors";
+    const io::TensorDType dtype =
+        precision == ModelWeightPrecision::FP16
+            ? io::TensorDType::FP16
+            : io::TensorDType::FP32;
+    if (!fs::is_regular_file(safetensors_path)) {
+        throw std::runtime_error(
+            "Missing model.safetensors: " + safetensors_path.string());
+    }
+    io::SafetensorsLoader loader(safetensors_path);
+    const auto host = loader.read_tensor(safetensors_name, shape, dtype);
+
+    CudaBuffer device(host.size());
+    device.copy_from_host(host.data(), host.size());
+    return device;
+}
+
 } // namespace
 
 class InferenceEngine::Impl {
 public:
     Impl(
-        const fs::path& layers_root,
-        const fs::path& head_dir,
+        const fs::path& model_path,
         int max_prefill_tokens,
         ModelWeightPrecision precision
     )
         : precision_(precision),
           model_(
-              find_layers(layers_root),
+              find_layers(model_path),
               CONTEXT,
               max_prefill_tokens,
               precision),
           final_norm_(
-              precision_ == ModelWeightPrecision::FP16
-                  ? upload_fp16(
-                        io::TensorLoader::read_fp32(
-                            head_dir / "final_norm.bin", H))
-                  : upload(
-                        io::TensorLoader::read_fp32(
-                            head_dir / "final_norm.bin", H))),
+              load_head_tensor(
+                  model_path, "model.norm.weight",
+                  {static_cast<std::size_t>(H)}, precision_)),
           embedding_gpu_(
-              precision_ == ModelWeightPrecision::FP16
-                  ? upload_fp16(
-                        io::TensorLoader::read_fp32(
-                            head_dir / "embedding.bin",
-                            static_cast<std::size_t>(V) * H))
-                  : upload(
-                        io::TensorLoader::read_fp32(
-                            head_dir / "embedding.bin",
-                            static_cast<std::size_t>(V) * H))),
+              load_head_tensor(
+                  model_path, "model.embed_tokens.weight",
+                  {static_cast<std::size_t>(V), static_cast<std::size_t>(H)},
+                  precision_)),
           prompt_embeddings_(
               static_cast<std::size_t>(CONTEXT) * H *
               element_size(precision_)),
@@ -415,14 +387,12 @@ private:
 };
 
 InferenceEngine::InferenceEngine(
-    const fs::path& layers_root,
-    const fs::path& model_head_dir,
-    int max_prefill_tokens,
-    ModelWeightPrecision precision
+    const fs::path& model_path,
+    ModelWeightPrecision precision,
+    int max_prefill_tokens
 )
     : impl_(std::make_unique<Impl>(
-          layers_root, model_head_dir,
-          max_prefill_tokens, precision))
+          model_path, max_prefill_tokens, precision))
 {
 }
 

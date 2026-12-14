@@ -19,9 +19,8 @@ public:
     static constexpr int K = 128;
     static constexpr int M = 4864;
 
-    // One directory per decoder layer, in execution order.
-    // Example: { "data/qwen2.5-0.5b/layer0",
-    //            "data/qwen2.5-0.5b/layer1" }
+    // One Safetensors file path per decoder layer, in execution order.
+    // The full-model loader supplies the same file path for each layer.
     explicit TransformerModel(
         const std::vector<std::filesystem::path>& directories,
         int max_tokens = 16);

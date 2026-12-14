@@ -32,13 +32,13 @@ public:
     static constexpr int VOCAB_SIZE = 151936;
     static constexpr int MAX_CONTEXT = 128;
 
+    // Load Safetensors from a model directory or model.safetensors file.
     // max_prefill_tokens: maximum prompt tokens processed per chunk.
-    InferenceEngine(
-        const std::filesystem::path& layers_root,
-        const std::filesystem::path& model_head_dir,
-        int max_prefill_tokens = 16,
+    explicit InferenceEngine(
+        const std::filesystem::path& model_path,
         ModelWeightPrecision precision =
-            ModelWeightPrecision::FP32
+            ModelWeightPrecision::FP16,
+        int max_prefill_tokens = 16
     );
 
     ~InferenceEngine();

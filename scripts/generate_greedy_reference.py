@@ -27,9 +27,7 @@ args = parser.parse_args()
 
 torch.set_num_threads(1)
 
-# Day 21A: existing single-token GQA has
-# a maximum context length of 16.
-MAX_CONTEXT = 16
+MAX_CONTEXT = 128
 
 tokenizer = AutoTokenizer.from_pretrained(
     "Qwen/Qwen2.5-0.5B-Instruct",
@@ -53,7 +51,7 @@ if args.max_new_tokens < 1:
 if len(prompt_ids) + args.max_new_tokens > MAX_CONTEXT:
     raise ValueError(
         "Prompt plus generated tokens exceeds "
-        "the Day 21A 16-token limit"
+        "the model's 128-token context limit"
     )
 
 model = AutoModelForCausalLM.from_pretrained(

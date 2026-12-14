@@ -26,8 +26,8 @@ int parse_int(const std::string& s) {
 void print_usage(const char* program) {
     std::cout
         << "Usage: " << program << " [options]\n"
-        << "  --model-root PATH\n"
-        << "  --head-dir PATH\n"
+        << "  --model-root PATH (model directory or model.safetensors)\n"
+        << "  --precision fp16|fp32 (default: fp32)\n"
         << "  --prompt-ids ID [ID ...]\n"
         << "  --max-new-tokens N\n";
 }
@@ -37,13 +37,12 @@ void print_usage(const char* program) {
 int main(int argc, char** argv) {
     try {
         std::string model_root =
-            "data/qwen2.5-0.5b";
-
-        std::string head_dir =
-            "data/qwen2.5-0.5b/model_head_data";
+            "models/qwen2.5-0.5b";
 
         std::vector<int> prompt_ids;
         int max_new_tokens = 5;
+        edgeinfer::ModelWeightPrecision precision =
+            edgeinfer::ModelWeightPrecision::FP32;
 
         for (int i = 1; i < argc; ++i) {
             const std::string arg = argv[i];
@@ -54,8 +53,8 @@ int main(int argc, char** argv) {
             }
 
             if (arg == "--model-root" ||
-                arg == "--head-dir" ||
-                arg == "--max-new-tokens") {
+                arg == "--max-new-tokens" ||
+                arg == "--precision") {
 
                 if (i + 1 >= argc)
                     throw std::invalid_argument(
@@ -65,10 +64,20 @@ int main(int argc, char** argv) {
 
                 if (arg == "--model-root")
                     model_root = value;
-                else if (arg == "--head-dir")
-                    head_dir = value;
-                else
+                else if (arg == "--precision") {
+                    if (value == "fp16") {
+                        precision =
+                            edgeinfer::ModelWeightPrecision::FP16;
+                    } else if (value == "fp32") {
+                        precision =
+                            edgeinfer::ModelWeightPrecision::FP32;
+                    } else {
+                        throw std::invalid_argument(
+                            "Precision must be fp16 or fp32");
+                    }
+                } else {
                     max_new_tokens = parse_int(value);
+                }
 
             } else if (arg == "--prompt-ids") {
                 while (i + 1 < argc &&
@@ -104,11 +113,8 @@ int main(int argc, char** argv) {
                     "Token ID out of range");
         }
 
-        edgeinfer::InferenceEngine engine(
-            model_root, head_dir);
-
-        const auto generated = engine.generate(
-            prompt_ids, max_new_tokens);
+        edgeinfer::InferenceEngine engine(model_root, precision);
+        const auto generated = engine.generate(prompt_ids, max_new_tokens);
 
         std::cout << "Generated token IDs:";
 

@@ -2,7 +2,7 @@
 
 **A correctness-first C++17/CUDA inference runtime for Qwen2.5, validated end-to-end against Hugging Face in FP32.**
 
-> **目前狀態（2026-12-07）：** 已完成 Qwen2.5-0.5B-Instruct 的 24 層 FP32 前向推論，包括 per-layer KV Cache、Final RMSNorm、tied embedding / LM Head 與 greedy generation。Prompt prefill 已加入可設定 chunk size 的批次路徑；新的批次 prefill 回歸測試尚待執行。Context 仍有限制，且尚未支援 FP16/INT4 最佳化。
+> **目前狀態（2026-12-13）：** 已完成 Qwen2.5-0.5B-Instruct 的 24 層 FP32 前向驗證。Runtime 直接讀取單一 Hugging Face Safetensors 檔案，自動將 BF16/F16/F32 權重轉為 FP16 或 FP32，並在載入時融合 QKV 與 Gate-Up 權重；舊 `.bin` 權重匯出路徑已移除。FP16 尚未完成數值 parity 或正式效能比較。
 >
 > 
 > **Status:** Experimental / educational systems project, **not** a production-ready LLM serving engine.
@@ -61,7 +61,7 @@ Runtime 對 prompt embeddings 依設定的 chunk size 批次執行 24 個 Decode
 | MLP intermediate size | 4,864 |
 | RMSNorm epsilon | `1e-6` |
 | RoPE theta | `1,000,000` |
-| Current runtime data type | FP32 |
+| Runtime compute / weight types | FP32, FP16 |
 | Current context limit | **128 tokens** |
 | Default prompt prefill chunk | **16 tokens** |
 
@@ -80,7 +80,7 @@ Runtime 對 prompt embeddings 依設定的 chunk size 批次執行 24 個 Decode
 | Elementwise ops | Q/K/V bias add, SiLU × Up, residual add | 4/4 operators PASS |
 | Attention layer | Q/K/V Linear + broadcast Bias + batched RoPE/GQA + KV Cache | Decode tests PASS; chunked prefill regression pending |
 | Decoder layer | Attention + batched RMSNorm/MLP/residual path | Single-token test PASS; batched prefill regression pending |
-| Weight loader validation | Flat little-endian FP32 `.bin` + expected shape/byte count | 12 weights + 5 embeddings round-trip PASS |
+| Native Safetensors loader | C++ header parsing; BF16/F16/F32 storage to FP16/FP32 compute weights; QKV/Gate-Up fusion during load | Fixture tests PASS; local BF16 Qwen model generated using FP16 and FP32 |
 | Real-weight Layer 0 | Qwen2.5-0.5B Layer 0 weights vs **custom PyTorch FP32** | 5/5 positions PASS |
 | Full Qwen2.5-0.5B forward | 24 Decoder layers + per-layer KV Cache + Final RMSNorm + tied embedding / LM Head | 5 token positions vs Hugging Face FP32; argmax matched, strict mixed tolerance PASS |
 
@@ -114,22 +114,24 @@ Runtime 對 prompt embeddings 依設定的 chunk size 批次執行 24 個 Decode
 
 ### Test suite / 回歸測試
 
-截至 2026-12-01，使用者本機實測：
+截至 2026-12-13，原生 Safetensors 載入整合後的本機 CTest：
 
 ```text
 OperatorIntegration           Passed
+KVCacheRuntime                Passed
 LinearCorrectness            Passed
 AttentionLayerCorrectness    Passed
+CausalGQACorrectness         Passed
 TransformerOpsCorrectness    Passed
 DecoderLayerCorrectness      Passed
-RealWeightsRoundTrip         Passed
-QwenLayer0Comparison         Passed
+SafetensorsLoader             Passed
+QwenGreedyGeneration          Passed
 
-100% tests passed, 0 tests failed out of 7
-Total Test time (real) = 4.53 sec
+100% tests passed, 0 tests failed out of 9
+Total Test time (real) = 11.12 sec
 ```
 
-**4.53 秒是整套測試的 wall time，並非模型推論延遲、TTFT、TPOT 或 tokens/sec。**
+**11.12 秒是整套測試的 wall time，並非模型推論延遲、TTFT、TPOT 或 tokens/sec。** `QwenGreedyGeneration` 需先下載模型並產生參考資料。
 
 ## RMSNorm microbenchmarks / 初期微基準
 
@@ -175,6 +177,7 @@ EdgeInfer-CPP/
 │   ├── kernels/    # GPU operator interfaces
 │   ├── model/      # Attention and Transformer layers
 │   └── runtime/    # KV cache, weights, inference engine
+├── include/third_party/ # Vendored nlohmann/json single header and license
 ├── src/
 │   ├── io/
 │   ├── kernels/
@@ -183,10 +186,10 @@ EdgeInfer-CPP/
 ├── apps/
 │   └── edgeinfer_generate.cpp
 ├── tests/          # Correctness and regression tests
-├── scripts/        # Model export and reference generation
+├── scripts/        # Hugging Face reference generation
 ├── experiments/    # Standalone kernel experiments
 ├── benchmarks/
-├── data/           # Local exported tensors; not committed
+├── data/           # Local generation references; not committed
 ├── models/         # Downloaded model files; not committed
 ├── DEVLOG.md
 └── README.md
@@ -200,7 +203,7 @@ EdgeInfer-CPP/
 
 - Linux、可用的 NVIDIA GPU 與 CUDA Toolkit。
 - CMake、C++17 相容編譯器、cuBLAS。
-- 若要重現真實模型權重驗證：Python 3、PyTorch、NumPy、`safetensors`、`huggingface_hub`。
+- 原生 Safetensors 推論不需要 Python 權重轉換依賴。若要產生 Hugging Face 生成參考 token，才需要 Python 3、PyTorch、Transformers 與 tokenizer 依賴。
 - **注意：** CMake 目前設定 `CMAKE_CUDA_ARCHITECTURES=89`，使用其他 GPU 需調整架構。請依當地 CUDA Toolkit 對 Host Compiler 的相容性調整工具鏈。
 
 ### Compile
@@ -220,23 +223,31 @@ cmake --build build -j4
 ./build/decoder_layer_test
 ```
 
-### Reproduce real Layer 0 validation
+### Run directly from Safetensors
 
-1. 建立或啟用 Python 虛擬環境，安裝依賴。
-2. 從 Hugging Face 下載 `Qwen/Qwen2.5-0.5B-Instruct` 的 `config.json`、`model.safetensors` 至 `models/qwen2.5-0.5b/`（應遵守模型授權與使用條款）。
-3. 匯出權重與 Reference。
+將官方 `config.json` 與單一 `model.safetensors` 放至模型目錄後，可直接載入，不需先執行 Python 權重轉換。`--precision` 可指定 FP16 或 FP32；CLI 預設仍為 FP32。
 
 ```bash
-python -m pip install torch numpy safetensors huggingface_hub
-python scripts/export_layer0.py
-python scripts/generate_layer0_reference.py
+./build/apps/edgeinfer_generate \
+  --model-root models/qwen2.5-0.5b \
+  --precision fp16 \
+  --prompt-ids 40 \
+  --max-new-tokens 1
+```
 
-./build/real_weights_test data/qwen2.5-0.5b/layer0
-./build/qwen_layer0_compare_test data/qwen2.5-0.5b/layer0
+目前模型架構尺寸仍固定為 Qwen2.5-0.5B；多檔分片 Safetensors 尚未支援。
+
+### Run the correctness suite
+
+下載 `Qwen/Qwen2.5-0.5B-Instruct` 的 `config.json` 與單一 `model.safetensors` 至 `models/qwen2.5-0.5b/`，並準備生成參考資料：
+
+```bash
+python -m pip install torch transformers
+python scripts/generate_greedy_reference.py
 ctest --test-dir build --output-on-failure
 ```
 
-**重要：** CTest 中的真實權重測試依賴 `data/qwen2.5-0.5b/layer0/` 存在；如果尚未下載／匯出模型資料，這些測試不會像一般純程式測試一樣開箱即過。這些 `.bin` 為本地測試產物，不包含在 Repository。
+CTest 中的 `QwenGreedyGeneration` 需要本機模型與 `data/qwen2.5-0.5b/greedy_reference/` 參考資料；核心算子與 Safetensors fixture 測試不需下載模型。
 
 ## Design choices & limitations / 工程取捨與限制
 
@@ -246,7 +257,7 @@ ctest --test-dir build --output-on-failure
 - **Chunked prompt prefill：** Prompt 會以可設定的 chunk size 批次處理；預設每段 16 tokens。生成階段仍逐 token decode，尚無 Continuous Batching 或 Paged Attention。
 - **Limited context：** 目前每個序列最多支援 **128 tokens**，無法處理一般長 Prompt。
 - **Generation scope：** 已支援 token-ID 輸入的 greedy autoregressive generation；尚未整合 Tokenizer。
-- **Precision scope：** 完整模型目前驗證精度為 FP32；尚無 FP16、BF16 或 INT4 最佳化。
+- **Precision scope：** 完整模型數值 parity 已驗證 FP32；FP16 已支援並完成本機 BF16 權重生成 smoke test，但尚未完成 FP16 parity、BF16 計算路徑或 INT4 最佳化。
 - **No measured end-to-end speedup：** 尚無正式的 TTFT、TPOT、tokens/sec、Peak VRAM、PyTorch/vLLM 公平對照，不應寫出「提升 X%」之類結論。
 
 ## Roadmap / 接下來的里程碑
@@ -254,9 +265,9 @@ ctest --test-dir build --output-on-failure
 - [x] CUDA Kernel 與 CPU/GPU Numerical Tests
 - [x] FP32 RoPE、GQA、KV Cache、Linear、RMSNorm、SwiGLU
 - [x] 模組化 Runtime、Attention Layer 與 Decoder Layer
-- [x] 匯出／載入真實 Qwen2.5 Layer 0 權重
-- [x] 真實 Layer 0 與自訂 PyTorch Reference 比對（5/5 PASS）
+- [x] 原生載入官方 Qwen2.5 Safetensors 權重
 - [x] **完整 24 層 FP32 前向與 Hugging Face 比對（5 個 Token 位置）**
+- [x] C++ 原生 Safetensors 載入（BF16/F16/F32 自動轉 FP16/FP32，載入時融合 QKV / Gate-Up）
 - [ ] 將現有 16-token GQA 擴展至實際可用 Context
 - [ ] 驗證 chunked Batched Prefill，並量測 Stream/Workspace 與效能
 - [x] 串接 24 層 Decoder、Final RMSNorm、Tied Embedding / LM Head

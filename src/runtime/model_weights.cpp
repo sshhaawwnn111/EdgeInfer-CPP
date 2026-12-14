@@ -1,9 +1,10 @@
 
 #include "edgeinfer/runtime/model_weights.h"
-#include "edgeinfer/io/tensor_loader.h"
+#include "edgeinfer/io/safetensors_loader.h"
 
 #include <array>
-#include <cmath>
+#include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -19,30 +20,53 @@ constexpr std::size_t K = 128;
 constexpr std::size_t M = 4864;
 
 struct WeightSpec {
-    const char* name;
+    const char* source_name;
     std::size_t elements;
+    std::size_t dim0;
+    std::size_t dim1;
 };
 
 constexpr std::array<WeightSpec, 12> SPECS{{
-    {"input_norm", H},
-    {"post_norm", H},
-    {"wq", H * H},
-    {"wk", K * H},
-    {"wv", K * H},
-    {"wo", H * H},
-    {"bq", H},
-    {"bk", K},
-    {"bv", K},
-    {"w_gate", M * H},
-    {"w_up", M * H},
-    {"w_down", H * M}
+    {"input_layernorm.weight", H, H, 0},
+    {"post_attention_layernorm.weight", H, H, 0},
+    {"self_attn.q_proj.weight", H * H, H, H},
+    {"self_attn.k_proj.weight", K * H, K, H},
+    {"self_attn.v_proj.weight", K * H, K, H},
+    {"self_attn.o_proj.weight", H * H, H, H},
+    {"self_attn.q_proj.bias", H, H, 0},
+    {"self_attn.k_proj.bias", K, K, 0},
+    {"self_attn.v_proj.bias", K, K, 0},
+    {"mlp.gate_proj.weight", M * H, M, H},
+    {"mlp.up_proj.weight", M * H, M, H},
+    {"mlp.down_proj.weight", H * M, H, M}
 }};
+
+std::vector<std::uint8_t> read_layer_tensor(
+    const io::SafetensorsLoader& safetensors,
+    std::size_t layer_index,
+    const WeightSpec& spec,
+    ModelWeightPrecision precision
+) {
+    const std::string tensor_name =
+        "model.layers." + std::to_string(layer_index) + "." +
+        spec.source_name;
+    std::vector<std::size_t> shape{spec.dim0};
+    if (spec.dim1 != 0) {
+        shape.push_back(spec.dim1);
+    }
+    return safetensors.read_tensor(
+        tensor_name, shape,
+        precision == ModelWeightPrecision::FP16
+            ? io::TensorDType::FP16
+            : io::TensorDType::FP32);
+}
 
 } // namespace
 
 ModelWeights::ModelWeights(
-    const fs::path& layer_directory,
-    ModelWeightPrecision precision
+    const fs::path& safetensors_file,
+    ModelWeightPrecision precision,
+    std::size_t layer_index
 )
     : precision_(precision)
 {
@@ -52,14 +76,18 @@ ModelWeights::ModelWeights(
             "Invalid model weight precision");
     }
 
-    if (!fs::is_directory(layer_directory)) {
+    if (!fs::is_regular_file(safetensors_file)) {
         throw std::runtime_error(
-            "Missing layer directory: " +
-            layer_directory.string()
+            "Missing safetensors file: " + safetensors_file.string()
         );
     }
+    const io::SafetensorsLoader safetensors(safetensors_file);
 
-    const auto load_group = [this, &layer_directory](
+    const std::size_t target_element_bytes =
+        precision_ == ModelWeightPrecision::FP16
+            ? sizeof(__half) : sizeof(float);
+    const auto load_group = [this, &safetensors, layer_index,
+                             target_element_bytes](
         std::size_t first, std::size_t count
     ) {
         std::size_t elements = 0;
@@ -67,48 +95,32 @@ ModelWeights::ModelWeights(
             elements += SPECS[i].elements;
         }
 
-        if (precision_ == ModelWeightPrecision::FP32) {
-            std::vector<float> host;
-            host.reserve(elements);
-            for (std::size_t i = first; i < first + count; ++i) {
-                auto tensor = io::TensorLoader::read_fp32(
-                    layer_directory /
-                        (std::string(SPECS[i].name) + ".bin"),
-                    SPECS[i].elements);
-                host.insert(
-                    host.end(), tensor.begin(), tensor.end());
-            }
-
-            const std::size_t bytes = host.size() * sizeof(float);
-            tensors_[first] = CudaBuffer(bytes);
-            tensors_[first].copy_from_host(host.data(), bytes);
-            total_bytes_ += bytes;
-            return;
+        if (elements >
+            std::numeric_limits<std::size_t>::max() /
+                target_element_bytes) {
+            throw std::overflow_error("Fused model tensor size overflows");
         }
-
-        std::vector<__half> host_fp16;
-        host_fp16.reserve(elements);
+        std::vector<std::uint8_t> host(
+            elements * target_element_bytes);
+        std::size_t byte_offset = 0;
         for (std::size_t i = first; i < first + count; ++i) {
-            auto tensor = io::TensorLoader::read_fp32(
-                layer_directory /
-                    (std::string(SPECS[i].name) + ".bin"),
-                SPECS[i].elements);
-            for (float value : tensor) {
-                const __half converted = __float2half_rn(value);
-                if (!std::isfinite(__half2float(converted))) {
-                    throw std::runtime_error(
-                        "FP16 conversion overflow in tensor: " +
-                        std::string(SPECS[i].name));
-                }
-                host_fp16.push_back(converted);
+            const auto tensor = read_layer_tensor(
+                safetensors, layer_index, SPECS[i], precision_);
+            if (tensor.size() > host.size() - byte_offset) {
+                throw std::runtime_error(
+                    "Tensor byte count exceeds fused weight buffer");
             }
+            std::memcpy(
+                host.data() + byte_offset, tensor.data(), tensor.size());
+            byte_offset += tensor.size();
         }
-
-        const std::size_t bytes =
-            host_fp16.size() * sizeof(__half);
-        tensors_[first] = CudaBuffer(bytes);
-        tensors_[first].copy_from_host(host_fp16.data(), bytes);
-        total_bytes_ += bytes;
+        if (byte_offset != host.size()) {
+            throw std::runtime_error(
+                "Fused tensor byte count does not match expected size");
+        }
+        tensors_[first] = CudaBuffer(host.size());
+        tensors_[first].copy_from_host(host.data(), host.size());
+        total_bytes_ += host.size();
     };
 
     for (std::size_t i = 0; i < SPECS.size();) {

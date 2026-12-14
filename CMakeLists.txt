@@ -20,6 +20,7 @@ add_library(edgeinfer STATIC
     src/model/transformer_model.cpp
 
     src/io/tensor_loader.cpp
+    src/io/safetensors_loader.cpp
     src/runtime/kv_cache.cpp
     src/runtime/model_weights.cpp
     src/runtime/inference_engine.cpp

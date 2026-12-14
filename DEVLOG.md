@@ -284,18 +284,15 @@ Each run generated 8 tokens using FP32 with 5 timed repeats. Prompt embeddings w
 - **Reproduce:**
   ```bash
   ./build/benchmarks/benchmark_generate \
-      data/qwen2.5-0.5b \
-      data/qwen2.5-0.5b/model_head_data \
+      models/qwen2.5-0.5b \
       data/qwen2.5-0.5b/long_context/32 5
 
   ./build/benchmarks/benchmark_generate \
-      data/qwen2.5-0.5b \
-      data/qwen2.5-0.5b/model_head_data \
+      models/qwen2.5-0.5b \
       data/qwen2.5-0.5b/long_context/64 5
 
   ./build/benchmarks/benchmark_generate \
-      data/qwen2.5-0.5b \
-      data/qwen2.5-0.5b/model_head_data \
+      models/qwen2.5-0.5b \
       data/qwen2.5-0.5b/long_context/120 5
   ```
   - GPU: RTX 4050 Laptop GPU. Precision: FP32. Chunk size: 16 tokens. CUDA/library versions and commit SHA: not recorded with these runs.
@@ -356,7 +353,7 @@ sudo ncu --metrics \
   sm__throughput.avg.pct_of_peak_sustained_elapsed,dram__throughput.avg.pct_of_peak_sustained_elapsed \
   --kernel-name regex:gemv --launch-skip 2 --launch-count 2 \
   ./build/benchmarks/benchmark_generate \
-  data/qwen2.5-0.5b data/qwen2.5-0.5b/model_head_data \
+  models/qwen2.5-0.5b \
   data/qwen2.5-0.5b/long_context/32 1
 ```
 
@@ -393,8 +390,7 @@ sudo $(which ncu) \
   --kernel-name regex:gemvx \
   --launch-skip 50 --launch-count 3 \
   ./build/benchmarks/benchmark_generate \
-    data/qwen2.5-0.5b \
-    data/qwen2.5-0.5b/model_head_data \
+    models/qwen2.5-0.5b \
     data/qwen2.5-0.5b/long_context/32 \
     1
 ```
@@ -413,8 +409,7 @@ nsys profile \
   --force-overwrite=true \
   --output=benchmarks/profiles/edgeinfer_fp16_32 \
   ./build/benchmarks/benchmark_generate \
-    data/qwen2.5-0.5b \
-    data/qwen2.5-0.5b/model_head_data \
+    models/qwen2.5-0.5b \
     data/qwen2.5-0.5b/long_context/32 \
     1 fp16
 
@@ -459,20 +454,17 @@ Each run used a maximum prefill chunk size of 16, generated 8 tokens over 5 time
 - **Reproduce:**
   ```bash
   ./build/benchmarks/benchmark_generate \
-    data/qwen2.5-0.5b \
-    data/qwen2.5-0.5b/model_head_data \
+    models/qwen2.5-0.5b \
     data/qwen2.5-0.5b/long_context/32 \
     5 fp16
 
   ./build/benchmarks/benchmark_generate \
-    data/qwen2.5-0.5b \
-    data/qwen2.5-0.5b/model_head_data \
+    models/qwen2.5-0.5b \
     data/qwen2.5-0.5b/long_context/64 \
     5 fp16
 
   ./build/benchmarks/benchmark_generate \
-    data/qwen2.5-0.5b \
-    data/qwen2.5-0.5b/model_head_data \
+    models/qwen2.5-0.5b \
     data/qwen2.5-0.5b/long_context/120 \
     5 fp16
   ```
@@ -521,16 +513,16 @@ All runs used FP16, a maximum prefill chunk size of 16, 8 generated tokens, and 
   - Breaking through the 93% FP16 DRAM ceiling requires reducing weight bytes directly via **W4A16 (INT4 weight-only quantization)**, while eliminating remaining host launch gaps (`2,504` launches) can be addressed via **CUDA Graph** capture on the unified `tokens=1` decode path.
 - **Reproduce:**
 ```bash
-./build/benchmarks/benchmark_generate data/qwen2.5-0.5b data/qwen2.5-0.5b/model_head_data data/qwen2.5-0.5b/long_context/32 5 fp16
-./build/benchmarks/benchmark_generate data/qwen2.5-0.5b data/qwen2.5-0.5b/model_head_data data/qwen2.5-0.5b/long_context/64 5 fp16
-./build/benchmarks/benchmark_generate data/qwen2.5-0.5b data/qwen2.5-0.5b/model_head_data data/qwen2.5-0.5b/long_context/120 5 fp16
+./build/benchmarks/benchmark_generate models/qwen2.5-0.5b data/qwen2.5-0.5b/long_context/32 5 fp16
+./build/benchmarks/benchmark_generate models/qwen2.5-0.5b data/qwen2.5-0.5b/long_context/64 5 fp16
+./build/benchmarks/benchmark_generate models/qwen2.5-0.5b data/qwen2.5-0.5b/long_context/120 5 fp16
 
 sudo $(which ncu) \
   --metrics sm__throughput.avg.pct_of_peak_sustained_elapsed,dram__throughput.avg.pct_of_peak_sustained_elapsed \
   --kernel-name-base demangled \
   --kernel-name "regex:gemm|gemv" \
   --launch-skip 200 --launch-count 6 \
-  ./build/benchmarks/benchmark_generate data/qwen2.5-0.5b data/qwen2.5-0.5b/model_head_data data/qwen2.5-0.5b/long_context/32 1 fp16
+  ./build/benchmarks/benchmark_generate models/qwen2.5-0.5b data/qwen2.5-0.5b/long_context/32 1 fp16
 
 ```
   GPU: RTX 4050 Laptop GPU. Precision: FP16 mixed precision. CUDA/library versions and commit SHA: not recorded.
@@ -580,9 +572,9 @@ All runs used FP16, a maximum prefill chunk size of 16, 8 generated tokens, and 
   - With host orchestration overhead reduced to minimal levels and FP16 memory bandwidth saturated (~89%–93% DRAM utilization), further major decode speedups require reducing weight bytes directly via **W4A16 (INT4 weight-only quantization)**.
 - **Reproduce:**
 ```bash
-./build/benchmarks/benchmark_generate data/qwen2.5-0.5b data/qwen2.5-0.5b/model_head_data data/qwen2.5-0.5b/long_context/32 5 fp16
-./build/benchmarks/benchmark_generate data/qwen2.5-0.5b data/qwen2.5-0.5b/model_head_data data/qwen2.5-0.5b/long_context/64 5 fp16
-./build/benchmarks/benchmark_generate data/qwen2.5-0.5b data/qwen2.5-0.5b/model_head_data data/qwen2.5-0.5b/long_context/120 5 fp16
+./build/benchmarks/benchmark_generate models/qwen2.5-0.5b data/qwen2.5-0.5b/long_context/32 5 fp16
+./build/benchmarks/benchmark_generate models/qwen2.5-0.5b data/qwen2.5-0.5b/long_context/64 5 fp16
+./build/benchmarks/benchmark_generate models/qwen2.5-0.5b data/qwen2.5-0.5b/long_context/120 5 fp16
 
 nsys profile \
   --trace=cuda,nvtx,cublas \
@@ -591,8 +583,7 @@ nsys profile \
   --force-overwrite=true \
   --output=benchmarks/profiles/edgeinfer_graph_32 \
   ./build/benchmarks/benchmark_generate \
-    data/qwen2.5-0.5b \
-    data/qwen2.5-0.5b/model_head_data \
+    models/qwen2.5-0.5b \
     data/qwen2.5-0.5b/long_context/32 \
     1 fp16
 
@@ -600,6 +591,24 @@ nsys profile \
   GPU: RTX 4050 Laptop GPU. Precision: FP16 mixed precision. CUDA/library versions and commit SHA: not recorded.
 
 
+
+### M20 — Native C++ Safetensors Loading (2026-12-13)
+
+- **Core evidence:**
+  - Added direct Safetensors loading for BF16, F16 and F32 storage into the FP16 or FP32 compute-weight paths, parsing dtype, shape and data offsets and fusing QKV / Gate-Up at load time.
+  - The local `Qwen/Qwen2.5-0.5B-Instruct` file has 290 BF16 tensors; direct one-token generation from `models/qwen2.5-0.5b` completed in both FP16 and FP32 modes, returning token `1101`.
+  - Fixture coverage for all BF16/F16/F32-to-FP16/FP32 conversions, direct matching-dtype reads, missing names and shape mismatch passed. After removing `.bin`-dependent tests, full CTest suite: **9/9 PASS** (11.12 s).
+- **Architecture decision:**
+  - Parse the Safetensors JSON header with the vendored `nlohmann/json.hpp`, load the single model file directly, and remove the legacy `.bin` model-weight import/export path.
+- **Lesson:**
+  - A successful generation smoke test proves the direct loading path executes end-to-end, not FP16 numerical parity or a model-load speedup; direct-loader model-load timing has not been measured.
+- **Reproduce:**
+```bash
+./build/benchmarks/benchmark_generate \
+  models/qwen2.5-0.5b \
+  data/qwen2.5-0.5b/long_context/32 \
+  5 fp16
+```
 
 ## Next experiment / entry template
 
