@@ -204,6 +204,7 @@ EdgeInfer-CPP/
 - Linux、可用的 NVIDIA GPU 與 CUDA Toolkit。
 - CMake、C++17 相容編譯器、cuBLAS。
 - 原生 Safetensors 推論不需要 Python 權重轉換依賴。若要產生 Hugging Face 生成參考 token，才需要 Python 3、PyTorch、Transformers 與 tokenizer 依賴。
+- Python 擴充模組另外需要 Python development headers、pybind11、Transformers 與 protobuf。
 - **注意：** CMake 目前設定 `CMAKE_CUDA_ARCHITECTURES=89`，使用其他 GPU 需調整架構。請依當地 CUDA Toolkit 對 Host Compiler 的相容性調整工具鏈。
 
 ### Compile
@@ -212,6 +213,36 @@ EdgeInfer-CPP/
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j4
 ```
+
+### Build & Run Python Extension (End-to-End Text Generation)
+
+確保系統已安裝 Python 開發標頭檔（Ubuntu 需有 `python3-dev`），並在已啟動虛擬環境（`.venv`）的狀態下安裝依賴與編譯擴充模組：
+
+```bash
+# 1. 安裝 Python 端依賴（含 pybind11 與 Hugging Face Tokenizer）
+python3 -m pip install pybind11 transformers protobuf
+
+# 2. 編譯 C++ 核心引擎與 pybind11 Python 模組（預設已啟用 EDGEINFER_BUILD_PYTHON=ON）
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+```
+
+編譯完成後，共享模組（edgeinfer*.so）會輸出至 build/python/。模型資料夾必須包含 `model.safetensors`；範例會使用同資料夾內的 tokenizer 檔案，若未下載則從 Hugging Face 取得 Qwen2.5 tokenizer。也可用 `--tokenizer` 指定本機 tokenizer 目錄或 Hub model ID。
+
+```Bash
+PYTHONPATH=build/python python3 examples/chat_demo.py \
+  --model models/qwen2.5-0.5b \
+  --prompt "用一句話介紹你自己" \
+  --max-new-tokens 32
+```
+
+執行架構與目前限制：
+
+職責分離： Python 端僅負責透過 Hugging Face AutoTokenizer 進行文字與 Token IDs 的編解碼；底層矩陣運算、KV Cache 與 CUDA Graph 推論全數由 C++/CUDA InferenceEngine.generate() 執行（推論期間自動釋放 Python GIL）。
+
+目前執行邊界： 模型支援直接讀取官方 model.safetensors（自動偵測 BF16/FP16/FP32 並轉型為目標推論精度）；一般 `generate()` 固定生成指定數量，串流 `generate_stream()` 可由 callback 停止（範例在 EOS 停止）；最大 Context 長度上限為 128 tokens。
+
+Python 端使用 Hugging Face `AutoTokenizer` 將文字轉成 token IDs；`InferenceEngine.generate()` 接收整數清單並回傳新生成的 token IDs，`generate_stream()` 則逐 token 呼叫 callback，callback 回傳 `False` 可提早停止。範例以累積解碼方式串流輸出，Context 上限為 128 tokens。
 
 ### Run synthetic correctness tests
 
@@ -256,7 +287,7 @@ CTest 中的 `QwenGreedyGeneration` 需要本機模型與 `data/qwen2.5-0.5b/gre
 - **Persistent GPU buffers：** `CudaBuffer` 與 per-layer KV Cache 重用裝置記憶體；仍有同步、複製與 cuBLAS 開銷。
 - **Chunked prompt prefill：** Prompt 會以可設定的 chunk size 批次處理；預設每段 16 tokens。生成階段仍逐 token decode，尚無 Continuous Batching 或 Paged Attention。
 - **Limited context：** 目前每個序列最多支援 **128 tokens**，無法處理一般長 Prompt。
-- **Generation scope：** 已支援 token-ID 輸入的 greedy autoregressive generation；尚未整合 Tokenizer。
+- **Generation scope：** 核心提供 token-ID greedy generation 與 callback 串流停止；可選 pybind11 模組與範例串接 Hugging Face Tokenizer。
 - **Precision scope：** 完整模型數值 parity 已驗證 FP32；FP16 已支援並完成本機 BF16 權重生成 smoke test，但尚未完成 FP16 parity、BF16 計算路徑或 INT4 最佳化。
 - **No measured end-to-end speedup：** 尚無正式的 TTFT、TPOT、tokens/sec、Peak VRAM、PyTorch/vLLM 公平對照，不應寫出「提升 X%」之類結論。
 
@@ -271,7 +302,7 @@ CTest 中的 `QwenGreedyGeneration` 需要本機模型與 `data/qwen2.5-0.5b/gre
 - [ ] 將現有 16-token GQA 擴展至實際可用 Context
 - [ ] 驗證 chunked Batched Prefill，並量測 Stream/Workspace 與效能
 - [x] 串接 24 層 Decoder、Final RMSNorm、Tied Embedding / LM Head
-- [ ] Tokenizer 與 Autoregressive Text Generation 迴圈
+- [x] 可選 pybind11 Python 模組與 Hugging Face Tokenizer 聊天範例
 - [ ] 測量 End-to-end Latency、Throughput、Peak VRAM
 - [ ] FP16 / BF16、INT8 / INT4、Kernel Fusion 與可重現的效能比較
 

@@ -4,6 +4,7 @@
 #include "edgeinfer/runtime/model_weights.h"
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -54,10 +55,17 @@ public:
     // Returns generated token IDs only,
     // excluding the original prompt.
     //
-    // Does not stop on EOS in this version.
+    // Does not stop on EOS.
     std::vector<int> generate(
         const std::vector<int>& prompt_ids,
         int max_new_tokens
+    );
+
+    // Calls on_token for each generated token and stops when it returns false.
+    void generate_stream(
+        const std::vector<int>& prompt_ids,
+        int max_new_tokens,
+        const std::function<bool(int)>& on_token
     );
 
     // Prefill timing includes producing the first token.

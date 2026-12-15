@@ -36,6 +36,22 @@ int main(int argc, char** argv) {
         edgeinfer::InferenceEngine engine(
             model_dir, edgeinfer::ModelWeightPrecision::FP32, 2);
 
+        int streamed_tokens = 0;
+        engine.generate_stream(
+            prompt,
+            static_cast<int>(expected.size()),
+            [&streamed_tokens](int) {
+                ++streamed_tokens;
+                return false;
+            });
+        const bool stream_stopped_early =
+            streamed_tokens == 1 &&
+            engine.cache_length() == static_cast<int>(prompt.size());
+        if (!stream_stopped_early) {
+            std::cerr << "Streaming callback did not stop after one token\n";
+            return 1;
+        }
+
         const auto actual = engine.generate(
             prompt,
             static_cast<int>(expected.size()));

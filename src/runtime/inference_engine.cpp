@@ -275,6 +275,50 @@ public:
         }
     }
 
+    void generate_stream(
+        const std::vector<int>& prompt,
+        int max_new_tokens,
+        const std::function<bool(int)>& on_token
+    ) {
+        if (prompt.empty()) {
+            throw std::invalid_argument("Prompt cannot be empty");
+        }
+        if (max_new_tokens <= 0) {
+            throw std::invalid_argument(
+                "max_new_tokens must be positive");
+        }
+        if (prompt.size() > CONTEXT ||
+            static_cast<std::size_t>(max_new_tokens) >
+                CONTEXT - prompt.size()) {
+            throw std::invalid_argument(
+                "Prompt + generation exceeds context");
+        }
+        for (int id : prompt) {
+            if (id < 0 || id >= V) {
+                throw std::out_of_range(
+                    "Prompt contains invalid token ID");
+            }
+        }
+
+        model_.reset();
+        try {
+            if (precision_ == ModelWeightPrecision::FP16) {
+                generate_stream_typed<__half>(
+                    prompt, max_new_tokens, on_token);
+            } else {
+                generate_stream_typed<float>(
+                    prompt, max_new_tokens, on_token);
+            }
+        } catch (...) {
+            try {
+                model_.reset();
+            } catch (...) {
+                // Preserve the original callback or inference exception.
+            }
+            throw;
+        }
+    }
+
     template <typename T>
     std::vector<int> generate_typed(
         const std::vector<int>& prompt,
@@ -350,6 +394,52 @@ public:
         return result;
     }
 
+    template <typename T>
+    void generate_stream_typed(
+        const std::vector<int>& prompt,
+        int max_new_tokens,
+        const std::function<bool(int)>& on_token
+    ) {
+        static_assert(
+            std::is_same_v<T, float> ||
+            std::is_same_v<T, __half>);
+
+        const int prompt_tokens =
+            static_cast<int>(prompt.size());
+        for (std::size_t i = 0; i < prompt.size(); ++i) {
+            const T* embedding =
+                embedding_gpu_.as<T>() +
+                static_cast<std::size_t>(prompt[i]) * H;
+            T* destination =
+                prompt_embeddings_.as<T>() + i * H;
+            CUDA_CHECK(cudaMemcpy(
+                destination, embedding,
+                H * sizeof(T),
+                cudaMemcpyDeviceToDevice));
+        }
+
+        model_.forward(
+            prompt_embeddings_.as<T>(),
+            prompt_hidden_.as<T>(),
+            prompt_tokens,
+            false);
+        const T* final_prompt_hidden =
+            prompt_hidden_.as<T>() +
+            static_cast<std::size_t>(prompt_tokens - 1) * H;
+        int next_id = compute_logits(final_prompt_hidden);
+
+        if (on_token && !on_token(next_id)) {
+            return;
+        }
+
+        for (int step = 1; step < max_new_tokens; ++step) {
+            next_id = consume<T>(next_id);
+            if (on_token && !on_token(next_id)) {
+                return;
+            }
+        }
+    }
+
     void reset() {
         model_.reset();
     }
@@ -414,6 +504,14 @@ GenerationResult InferenceEngine::generate_with_timing(
     auto tokens = impl_->generate(
         prompt_ids, max_new_tokens, &timings);
     return {std::move(tokens), timings};
+}
+
+void InferenceEngine::generate_stream(
+    const std::vector<int>& prompt_ids,
+    int max_new_tokens,
+    const std::function<bool(int)>& on_token
+) {
+    impl_->generate_stream(prompt_ids, max_new_tokens, on_token);
 }
 
 void InferenceEngine::reset() {

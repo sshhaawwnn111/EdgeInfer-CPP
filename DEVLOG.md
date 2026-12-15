@@ -610,6 +610,31 @@ nsys profile \
   5 fp16
 ```
 
+### M21 — Python Bindings (`pybind11`) & Streaming Text Generation (2026-12-14)
+- **Core evidence:**
+  - **End-to-End Python CLI (`examples/chat_demo.py`, FP16, RTX 4050 Laptop GPU):**
+    - Chinese prompt (`"用一句話介紹你自己"`, 25 prompt tokens): Generated **18 tokens** (auto-stopped at EOS) at **107.4–119.9 Stream Decode TPS**, total end-to-end latency **269.68 ms**; non-streaming `generate_with_timing` achieved **131.1 Decode-only TPS** (matching native C++ benchmark throughput with negligible binding overhead).
+    - English prompt (`"Hi, who are you?"`, 26 prompt tokens): Generated **35 tokens** at **119.9 Stream Decode TPS**, end-to-end latency **402.83 ms**.
+  - **Build & Runtime Integration:**
+    - Compiled C++/CUDA static library (`libedgeinfer.a`) and `python/bindings.cpp` into a single native CPython extension module (`edgeinfer.cpython-314-x86_64-linux-gnu.so`).
+    - Verified automatic local vs. Hugging Face Hub tokenizer resolution (`Qwen/Qwen2.5-0.5B-Instruct`) without requiring manual weight/vocab bundling.
+- **Architecture decision:**
+  - **Zero-Copy Language Boundary (`pybind11`):** Exposed `InferenceEngine`, `Precision` (`FP16`/`FP32`), `GenerationTimings`, and `GenerationResult` directly in C++, releasing the Python GIL (`py::gil_scoped_release`) during GPU execution so host threads are never blocked by CUDA graph/kernel launches.
+  - **Callback-Driven Streaming (`generate_stream`):** Added `InferenceEngine::generate_stream(..., std::function<bool(int)> on_token)` using `<pybind11/functional.h>`. Inside the decode loop, the C++ runtime briefly re-acquires the GIL (`py::gil_scoped_acquire`) per generated token to invoke the Python callback, enabling real-time terminal output (`flush=True`) and immediate early-exit (`return False`) upon hitting `eos_token_id`.
+  - **$O(1)$ Sliding-Window UTF-8 Decoding:** Replaced full-sequence `tokenizer.decode(generated_ids)` ($O(N^2)$ cumulative overhead) with a small sliding token window that buffers incomplete multi-byte UTF-8 characters (`\ufffd`) until subsequent tokens complete the glyph.
+- **Lesson:**
+  - **Streaming Overhead vs. Pure Engine Throughput:** Per-token GIL acquire/release cycles, Python detokenization, and terminal `flush=True` I/O add ~1.0–1.5 ms/token overhead (~131 TPS pure C++ decode $\rightarrow$ ~110–120 TPS streaming decode), while early EOS termination cuts total response latency nearly in half for concise answers.
+  - **Multi-byte BPE Boundary Handling:** Decoding individual BPE token IDs in isolation corrupts multi-byte CJK characters into replacement glyphs (`\ufffd`); a sliding window holding only unresolved trailing tokens preserves $O(N)$ linear decoding complexity without character corruption.
+- **Reproduce:**
+
+  ```bash
+  cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+  python3 examples/chat_demo.py \
+    --model models/qwen2.5-0.5b \
+    --prompt "用一句話介紹你自己" \
+    --max-new-tokens 64
+  ```
+
 ## Next experiment / entry template
 
 ### M12 — Official Hugging Face native Layer 0 cross-check (PENDING)
