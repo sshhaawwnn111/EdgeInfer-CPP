@@ -2,7 +2,7 @@
 
 > **Project:** Lightweight C++17 / CUDA LLM Inference Runtime  
 > **Primary goal:** AI infrastructure / LLM inference systems; preserve a path toward GPU kernel and compiler optimization.  
-> **Last updated:** 2026-12-01  
+> **Last updated:** 2026-12-15  
 > **Evidence policy:** Results below are taken from terminal output shared during development. `PASS` applies **only to the tested configurations**. A proposed implementation or planned test is **not** marked complete.
 
 ## Environment and methodology
@@ -12,8 +12,8 @@
 - **NVIDIA driver:** 595.99.02 (`nvidia-smi`), reported CUDA driver capability 13.2
 - **CUDA compiler:** `nvcc` 12.4.131; **C++ compiler:** GCC/G++ 15.2.0; **CMake:** 4.2.3
 - **Build validation:** A CUDA vector-add executable successfully ran with `PASS`. This does not independently establish that *all* CUDA 12.4 / GCC 15.2 combinations are officially supported.
-- **Numerical validation:** CPU references, then an independently implemented FP32 PyTorch reference for real Qwen Layer 0. Official Hugging Face native-forward cross-check is **not yet confirmed**.
-- **Benchmark scope:** RMSNorm kernel measurements only. No end-to-end TTFT, TPOT, tokens/sec or peak inference VRAM results yet.
+- **Numerical validation:** CPU references, custom PyTorch Layer 0 reference, full 24-layer native Hugging Face FP32 logits cross-check, and end-to-end FP16/FP32 greedy token parity checks (`EXACT MATCH`).
+- **Benchmark scope:** Microbenchmarks (RMSNorm, `ncu` kernel counters), isolated C++ `benchmark_generate` sweeps, and head-to-head PyTorch Hugging Face (SDPA) vs. EdgeInfer-CPP evaluations (TTFT, decode-only TPS, end-to-end latency, VRAM footprint).
 
 ## Milestones
 
@@ -198,6 +198,8 @@ Each run generated 8 tokens using FP32 with 5 timed repeats. The benchmark now r
 
 
 ### M14 — Skip Redundant Prefill LM Head & Isolate Inference Profiling (2026-12-05 to 12-07)
+#### Nsight Profiling
+![M14 Nsight Systems profile](benchmarks/profiles/images/m14_nsys_profile.png)
 #### Benchmark summary
 
 Each run generated 8 tokens using FP32 with 5 timed repeats. The benchmark reports prefill/first-token latency, decode-only latency, and full end-to-end latency separately.
@@ -221,8 +223,6 @@ Each run generated 8 tokens using FP32 with 5 timed repeats. The benchmark repor
 | Free after generation trials | 3617 |
 | Decrease during model load | 2054 |
 
-#### Nsight Profiling
-![M14 Nsight Systems profile](benchmarks/profiles/images/m14_nsys_profile.png)
 
 - **Core evidence:**
   - **Benchmark (`benchmark_generate`, FP32, 8 generated tokens, 5 repeats, 15/15 PASS):**
@@ -423,7 +423,7 @@ nsys stats \
   benchmarks/profiles/edgeinfer_fp16_32.nsys-rep
 ```
 
-- **Benchmark summary**
+-**Benchmark summary**
 
 Each run used a maximum prefill chunk size of 16, generated 8 tokens over 5 timed repeats, and passed generation correctness. All **15/15 trials passed** across prompt lengths 32, 64, and 120.
 
@@ -635,32 +635,46 @@ nsys profile \
     --max-new-tokens 64
   ```
 
-## Next experiment / entry template
 
-### M12 — Official Hugging Face native Layer 0 cross-check (PENDING)
+### M22 — Head-to-Head Benchmark Suite vs. PyTorch Hugging Face (2026-12-15)
+- **Core evidence:**
+  - Evaluated `EdgeInfer-CPP` (non-streaming `generate_with_timing`) against official Hugging Face `transformers` (`AutoModelForCausalLM`, default `SDPA` attention, greedy decoding) on NVIDIA GeForce RTX 4050 Laptop GPU (`benchmarks/compare_pytorch.py --suite --repeats 5`):
 
-- **Goal:** Feed the same five FP32 embeddings into the *native Hugging Face model forward*, capture Layer 0 output before final model RMSNorm, and compare to both custom PyTorch and EdgeInfer-CPP.
-- **Data to record:** `max_abs`, `RMSE`, `failures/nonfinite`, Transformers/PyTorch versions, precision, attention backend and commit SHA.
-- **Decision / pitfall:** Record the actual cause of any mismatch; do not label official parity as complete until the test runs and passes.
+#### 1. Headline Comparison (`FP16`, `max_prefill_tokens=128`)
 
-### Copy/paste mini-template for later milestones
+| Prompt / Gen Tokens | Engine | TTFT (ms) | Decode (ms) | End-to-End (ms) | Decode TPS | VRAM (MiB) | Greedy Parity |
+| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| 32 / 64 | PyTorch HF (SDPA) | 11.47 | 713.71 | 724.93 | 88.27 | 992 | Baseline |
+| **32 / 64** | **EdgeInfer-CPP** | **7.51 (1.53x)** | **469.10 (1.52x)** | **476.64 (1.52x)** | **134.30** | 1212 | **64/64 EXACT** |
+| 64 / 64 | PyTorch HF (SDPA) | 11.21 | 648.05 | 659.34 | 97.21 | 992 | Baseline |
+| **64 / 64** | **EdgeInfer-CPP** | **9.62 (1.17x)** | **507.69 (1.28x)** | **517.44 (1.27x)** | **124.09** | 1212 | **64/64 EXACT** |
+| 120 / 8 | PyTorch HF (SDPA) | 12.67 | 79.48 | 92.55 | 88.07 | 992 | Baseline |
+| **120 / 8** | **EdgeInfer-CPP** | **15.26 (0.83x)** | **60.22 (1.32x)** | **75.50 (1.23x)** | **116.25** | 1212 | **8/8 EXACT** |
 
-```md
-### Mxx — <milestone> (YYYY-MM-DD)
-- **3 key numbers:** <correctness>, <latency/throughput or memory>, <test pass count>
-- **Architecture decision:** <one sentence on the chosen design and reason>
-- **Pitfall / lesson:** <one sentence explaining a real limitation or fix>
-- **Reproduce:** `<command>`; GPU / CUDA / library versions / commit: `<values>`
-```
+#### 2. Chunked Prefill Ablation (`prompt_len=64, max_new_tokens=64, FP16`)
 
-## Resume / README evidence guardrails
+| `max_prefill_tokens` | Prefill Chunks | TTFT (ms) | vs. PyTorch SDPA | Decode TPS | VRAM (MiB) |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| `16` | 4 | 23.72 | 0.47x | 124.13 | 1050 |
+| `32` | 2 | 14.13 | 0.79x | 124.02 | 1068 |
+| `64` | 1 | 9.69 | 1.16x | 123.98 | 1102 |
+| `128` | 1 | 9.63 | 1.16x | 124.07 | 1212 |
 
-- Safe claim now: *“Built a modular C++17/CUDA FP32 Qwen2.5-style single-layer decoder with cuBLAS, RoPE, GQA and a preallocated KV cache; validated real Layer 0 weights against a custom PyTorch FP32 reference across five token positions (max abs error ≤ 1.29e-5; seven CTest cases passed).”*
-- **Do not claim yet:** Official Hugging Face native-forward parity; full LLM inference; INT4 support; fused-kernel acceleration; an X%/X× end-to-end speedup; benchmark latency derived from the 4.53-second CTest wall time.
-- “Zero-copy transpose” refers to a **storage-interpretation trick for SGEMM**, not zero memory movement across the whole inference engine.
+#### 3. Precision Scaling (`prompt_len=32, max_new_tokens=64, max_prefill=64`)
 
----
-*This log records observed evidence separately from proposed next steps so future README and résumé claims remain reproducible.*
+| Engine | Precision | TTFT (ms) | Decode TPS | End-to-End (ms) | VRAM (MiB) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| PyTorch HF (SDPA) | FP32 | 15.61 | 75.41 | 851.30 | 2000 |
+| **EdgeInfer-CPP** | **FP32** | **13.76** | **79.47** | **806.62** | **2156** |
+| PyTorch HF (SDPA) | FP16 | 11.47 | 88.27 | 724.93 | 992 |
+| **EdgeInfer-CPP** | **FP16** | **7.51** | **134.30** | **476.64** | **1212** |
 
-主要程式與工具目錄（略去個別測試、腳本和本機產物）：
-
+- **Architecture decision:**
+  - Standardized apples-to-apples non-streaming benchmarking (`eos_token_id=None`, isolated VRAM cleanup between engines, median over 5 runs) to measure pure TTFT, decode-only TPS, and exact token parity across prompt lengths, prefill chunk sizes, and precisions.
+- **Lesson:**
+  - **Decode & End-to-End Advantage:** CUDA Graph decode capture and fused projections outperform eager/SDPA PyTorch HF across all tested lengths (**1.28x–1.52x** decode speedup, up to **134.30 TPS**) with bit-exact greedy token parity.
+  - **Prefill Chunk Trade-off & Attention Bottleneck:** Single-pass prefill (`max_prefill_tokens >= prompt_len`) beats PyTorch SDPA TTFT at 32 tokens (**1.53x**) and 64 tokens (**1.17x**), while at 120 tokens (`15.26 ms` vs `12.67 ms`) standard two-pass GQA global-memory traffic shows where a future FlashAttention-style online-softmax fused kernel would yield the next prefill gain.
+- **Reproduce:**
+  ```bash
+  python3 benchmarks/compare_pytorch.py --suite --repeats 5
+  ```
