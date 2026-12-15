@@ -1,5 +1,4 @@
 # EdgeInfer-CPP
-![EdgeInfer-CPP Streaming Demo](assets/chat_demo.gif)
 **A correctness-first C++17/CUDA inference runtime for Qwen2.5-0.5B-Instruct.**
 
 EdgeInfer-CPP implements a small, inspectable LLM inference stack with C++17, CUDA,
@@ -8,6 +7,7 @@ composes decoder layers and KV caches, and supports FP32 and FP16 execution.
 
 This is an experimental systems project for learning and benchmarking inference
 internals. It is not a production LLM serving engine.
+![EdgeInfer-CPP Streaming Demo](assets/chat_demo.gif)
 
 ## Status
 
