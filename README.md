@@ -113,6 +113,26 @@ The wall time is the complete test suite time, not model inference latency.
 reference data; the operator and Safetensors fixture tests do not.
 
 ## Performance Benchmark (PyTorch HF vs. EdgeInfer-CPP)
+### 1. Optimization Progression (Ablation Study)
+
+The optimization stages below use a standardized workload:
+`prompt_len = 32`, `gen_len = 8`, `max_prefill_tokens = 16`, median over 5 runs.
+Every stage was guided by Nsight Systems and Nsight Compute profiling and
+preserves bit-exact greedy token parity.
+
+| Stage | Optimization Milestone | TTFT / Prefill (ms) | Decode (7 tok, ms) | TPOT (ms/tok) | Decode TPS | End-to-End (ms) | VRAM (MiB) | Key Bottleneck Resolved |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **Baseline** | Naive FP32, sequential prefill | 395.295	 | 89.174	 | 12.74 | 78.479 | 484.5 | 2054 | Serialized GEMV prefill and runtime `cudaMalloc` churn |
+| **Stage 1** | Skip redundant prefill LM head and zero allocation | 291.56 (**1.36x**) | 88.85 | 12.69 | 78.79 | 380.06 (**1.27x**) | 2054 | Removed 31 unused vocabulary projections and 685 `cudaMalloc` calls |
+| **Stage 2** | Chunked batched prefill (`GEMV` to `GEMM`) | 29.12 (**13.57x**) | 89.06 | 12.72 | 78.60 | 118.34 (**4.09x**) | 2086 | Replaced prompt processing with tiled cuBLAS `SGEMM`, reducing launches by 76.3% |
+| **Stage 3** | FP16 mixed precision (`cublasGemmEx`) | 14.28 (**27.68x**) | 55.60 | 7.94 | 125.90 | 69.95 (**6.93x**) | 1102 | Halved weight DRAM traffic and enabled Tensor Cores |
+| **Stage 4** | Fused QKV and Gate-Up weights | 13.74 (**28.77x**) | 52.34 | 7.48 | 133.73 | 66.10 (**7.33x**) | 1054 | Improved small Q/K/V GEMM utilization and weight streaming efficiency |
+| **Stage 5** | **CUDA Graph decode capture** | **13.17 (30.02x)** | **50.80** | **7.26** | **137.79** | **65.00 (7.45x)** | **1054** | Reduced host `cudaLaunchKernel` calls by 80.5%, from 2,504 to 488 |
+
+The TTFT and end-to-end speedups are relative to the FP32 baseline.
+Decode TPS and TPOT describe the 7 generated decode tokens after first-token
+prefill.
+
 
 Evaluated on **NVIDIA GeForce RTX 4050 Laptop GPU (6 GB VRAM, Ada Lovelace)** with **Qwen2.5-0.5B-Instruct** in non-streaming mode (median over 5 timed runs after warmup, greedy decoding). Reproduce all tables below with:
 
@@ -120,7 +140,7 @@ Evaluated on **NVIDIA GeForce RTX 4050 Laptop GPU (6 GB VRAM, Ada Lovelace)** wi
 python3 benchmarks/compare_pytorch.py --suite --repeats 5
 ```
 
-### 1. Headline Comparison (`FP16`, `max_prefill_tokens=128`)
+### 2. Headline Comparison (`FP16`, `max_prefill_tokens=128`)
 
 | Prompt / Gen Tokens | Engine | TTFT (ms) | Decode (ms) | End-to-End (ms) | Decode TPS | VRAM (MiB) | Greedy Parity |
 | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -131,7 +151,7 @@ python3 benchmarks/compare_pytorch.py --suite --repeats 5
 | 120 / 8 | PyTorch HF (SDPA) | 12.67 | 79.48 | 92.55 | 88.07 | 992 | Baseline |
 | **120 / 8** | **EdgeInfer-CPP** | **15.26 (0.83x)** | **60.22 (1.32x)** | **75.50 (1.23x)** | **116.25** | 1212 | **8/8 EXACT** |
 
-### 2. Chunked Prefill Ablation (`prompt_len=64, max_new_tokens=64, FP16`)
+### 3. Chunked Prefill Ablation (`prompt_len=64, max_new_tokens=64, FP16`)
 
 | `max_prefill_tokens` | Prefill Chunks | TTFT (ms) | vs. PyTorch SDPA | Decode TPS | VRAM (MiB) |
 | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -140,7 +160,7 @@ python3 benchmarks/compare_pytorch.py --suite --repeats 5
 | `64` | 1 | 9.69 | 1.16x | 123.98 | 1102 |
 | `128` | 1 | 9.63 | 1.16x | 124.07 | 1212 |
 
-### 3. Precision Scaling (`prompt_len=32, max_new_tokens=64, max_prefill=64`)
+### 4. Precision Scaling (`prompt_len=32, max_new_tokens=64, max_prefill=64`)
 
 | Engine | Precision | TTFT (ms) | Decode TPS | End-to-End (ms) | VRAM (MiB) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -367,6 +387,7 @@ in [DEVLOG.md](DEVLOG.md).
 - [NVIDIA CUDA documentation](https://docs.nvidia.com/cuda/)
 - [NVIDIA cuBLAS documentation](https://docs.nvidia.com/cuda/cublas/)
 - [Hugging Face Transformers](https://github.com/huggingface/transformers)
+- [nlohmann/json — JSON for Modern C++](https://github.com/nlohmann/json)
 
 ---
 
